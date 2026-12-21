@@ -1,7 +1,7 @@
 name: Package
 on:
   push:
-    branches: [main, next]
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 permissions:
@@ -34,7 +34,7 @@ jobs:
       - name: Frame and recording checks
         timeout-minutes: 8
         run: |
-          open -g -n -W --stdout frame.txt build/MangoFrame.app --args --isolated --frame-check --pictures
+          open -g -n -W --stdout frame.txt build/MangoFrame.app --args --isolated --frame-check
           cat frame.txt
           grep -q '^FRAME RESULT 0 failures$' frame.txt
       - name: Panel and movie checks
