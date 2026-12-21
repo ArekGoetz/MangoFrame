@@ -300,7 +300,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func resized(_ n: Notification) { dirty = true }
     @objc func screensChanged() {
-        NSScreen.forgetIdentities()
         guide.hide()
         guideSettle = nil
         let screens = NSScreen.screens

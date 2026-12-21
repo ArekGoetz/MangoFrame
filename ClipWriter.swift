@@ -41,7 +41,7 @@ final class ClipWriter {
         finalStem = df.string(from:date)
     }
 
-    func begin(_ url:URL,_ format:Format, fps:Int,at now:Double,ratio:CGFloat? = nil,resolution:Resolution = .hd) throws {
+    func begin(_ url:URL,_ format:Format, fps:Int,at now:Double,ratio:CGFloat? = nil,resolution:Resolution = .hd,fragments:Bool = true) throws {
         guard writer == nil, fps == 30 || fps == 60, now.isFinite else { throw Failure("Movie writer unavailable.") }
         let aspect = ratio ?? format.ratio
         guard aspect.isFinite, aspect >= 0.125, aspect <= 8 else { throw Failure("Unsupported recording aspect.") }
@@ -56,7 +56,7 @@ final class ClipWriter {
         let (w,h) = dims
         let file = try AVAssetWriter(outputURL:url,fileType:.mp4)
         // Write the index as we go, so a crash or power cut costs seconds, not the lecture.
-        file.movieFragmentInterval = CMTime(value:5,timescale:1)
+        if fragments { file.movieFragmentInterval = CMTime(value:5,timescale:1) }
         let track = AVAssetWriterInput(mediaType:.video,outputSettings:[
             AVVideoCodecKey:AVVideoCodecType.h264, AVVideoWidthKey:w,AVVideoHeightKey:h,
             AVVideoCompressionPropertiesKey:[AVVideoExpectedSourceFrameRateKey:fps,AVVideoAverageBitRateKey:fps*240_000*(resolution == .uhd ? 3:1),AVVideoMaxKeyFrameIntervalKey:fps*2]])

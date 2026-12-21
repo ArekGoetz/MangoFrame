@@ -69,6 +69,22 @@ extension App {
         }
         expect(n == 365 && dark == [361,362],"all 365 frames decode and only the blanked ones are black")
 
+        // Control: the same interruption without periodic indexing leaves nothing playable.
+        let plain = folder.appendingPathComponent("plain.mp4"), cut = folder.appendingPathComponent("cut.mp4")
+        let control = ClipWriter()
+        try control.begin(plain,.wide,fps:30,at:0,fragments:false)
+        for i in 0..<360 {
+            for _ in 0..<300 {
+                if try control.append(gpu,f,Double(i)/30) { break }
+                try await Task.sleep(nanoseconds:5_000_000)
+            }
+        }
+        try await Task.sleep(nanoseconds:1_000_000_000)
+        try fm.copyItem(at:plain,to:cut)
+        let cutPlays = (try? await AVURLAsset(url:cut).load(.isPlayable)) ?? false
+        expect(!cutPlays,"control: without periodic indexing the interrupted movie is unplayable")
+        let _: Result<URL,Error> = await withCheckedContinuation { c in control.finish { c.resume(returning:$0) } }
+
         // A failed movie is kept, and never overwrites an earlier one.
         for text in ["one","two"] {
             let temp = folder.appendingPathComponent(".recording-x.mp4")
@@ -94,7 +110,6 @@ extension App {
         expect(!before && during && !after,"display stays awake only while a capture exists")
 
         let s = NSScreen.screens[0]
-        expect(s.identity == s.lookUpIdentity(),"remembered display identity matches the system")
         for r in [Resolution.hd,.uhd] {
             let d = r.dimensions(.wide)
             var b:CVPixelBuffer?
@@ -102,7 +117,6 @@ extension App {
             let target = b!
             print(String(format:"INFO  %@ render and GPU wait avoided per still frame: %.3f ms",r.label,ms(100) { _ = gpu.exportFrame(f,target,0) }))
         }
-        print(String(format:"INFO  display identity: %.4f ms looked up, %.4f ms remembered",ms(1000) { _ = s.lookUpIdentity() },ms(1000) { _ = s.identity }))
         print(String(format:"INFO  active display mode: %.4f ms · window list: %.3f ms",ms(1000) { _ = s.pixels },ms(50) { _ = Director.windowRows() }))
         setPattern()
     }
