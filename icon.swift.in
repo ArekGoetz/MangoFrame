@@ -1,0 +1,39 @@
+import AppKit
+// Simple scalable crop-mark and mango. No external assets.
+for n in [16,32,128,256,512] {
+    for r in 1...2 {
+        let side = n*r
+        let rep = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:side,pixelsHigh:side,
+            bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,
+            bytesPerRow:0,bitsPerPixel:0)!
+        let ctx = NSGraphicsContext(bitmapImageRep:rep)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        let s = CGFloat(side)/100
+        ctx.cgContext.scaleBy(x:s,y:s)
+        let box = NSBezierPath(roundedRect:CGRect(x:6,y:6,width:88,height:88),xRadius:21,yRadius:21)
+        NSGradient(starting:NSColor(red:0.035,green:0.065,blue:0.10,alpha:1),ending:NSColor(red:0.18,green:0.22,blue:0.26,alpha:1))!.draw(in:box,angle:81)
+        let corners = NSBezierPath()
+        corners.lineWidth = side <= 32 ? 5:3.3; corners.lineCapStyle = .round; corners.lineJoinStyle = .round
+        for x in [CGFloat(21),79] {
+            for y in [CGFloat(24),76] {
+                corners.move(to:CGPoint(x:x,y:y+(y>50 ? -11:11)))
+                corners.line(to:CGPoint(x:x,y:y)); corners.line(to:CGPoint(x:x+(x>50 ? -11:11),y:y))
+            }
+        }
+        NSColor(white:1,alpha:0.92).setStroke(); corners.stroke()
+        let mango = NSBezierPath()
+        mango.move(to:NSPoint(x:54,y:67))
+        mango.curve(to:NSPoint(x:33,y:49),controlPoint1:NSPoint(x:39,y:67),controlPoint2:NSPoint(x:40,y:55))
+        mango.curve(to:NSPoint(x:51,y:30),controlPoint1:NSPoint(x:24,y:38),controlPoint2:NSPoint(x:37,y:27))
+        mango.curve(to:NSPoint(x:54,y:67),controlPoint1:NSPoint(x:73,y:33),controlPoint2:NSPoint(x:79,y:64)); mango.close()
+        NSGradient(starting:NSColor(red:1,green:0.43,blue:0.07,alpha:1),ending:NSColor(red:1,green:0.84,blue:0.24,alpha:1))!.draw(in:mango,angle:53)
+        let leaf = NSBezierPath()
+        leaf.move(to:NSPoint(x:53,y:69)); leaf.curve(to:NSPoint(x:65,y:81),controlPoint1:NSPoint(x:50,y:79),controlPoint2:NSPoint(x:60,y:79))
+        leaf.curve(to:NSPoint(x:53,y:69),controlPoint1:NSPoint(x:65,y:75),controlPoint2:NSPoint(x:63,y:69))
+        NSColor(red:0.45,green:0.88,blue:0.59,alpha:1).setFill(); leaf.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let target = "build/MangoFrame.iconset/icon_\(n)x\(n)"+(r==2 ? "@2x":"")+".png"
+        try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:target))
+    }
+}
