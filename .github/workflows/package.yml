@@ -1,7 +1,7 @@
 name: Package
 on:
   push:
-    branches: [packaging]
+    branches: [packaging, improvements]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,9 +28,18 @@ jobs:
           hdiutil detach "$mnt"
           shasum -a 256 build/MangoFrame.dmg
       - name: Synthetic checks
-        continue-on-error: true
         timeout-minutes: 8
-        run: ./test.sh | tail -40
+        run: set -o pipefail; ./test.sh | tail -40
+      - name: Frame and recording checks
+        timeout-minutes: 8
+        run: |
+          open -g -n -W --stdout frame.txt build/MangoFrame.app --args --isolated --frame-check
+          cat frame.txt
+          grep -q '^FRAME RESULT 0 failures$' frame.txt
+      - name: Panel and movie checks
+        timeout-minutes: 8
+        continue-on-error: true
+        run: ./check-panel.sh
       - uses: actions/upload-artifact@v4
         with:
           name: MangoFrame-dmg

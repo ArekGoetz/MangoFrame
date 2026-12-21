@@ -74,8 +74,12 @@ extension App {
         guide.grip?.onMove?(CGPoint(x:-80,y:-30),true)
         guide.grip?.onEnd?(false)
         expect(framing.crop == committed && manualDraft == nil,"cancelled resize doesn't alter output")
-        print("FRAME RESULT \(bad) failures")
-        fflush(stdout)
-        NSApp.terminate(nil)
+        Task { @MainActor in
+            do { try await self.checkRecordingSafety(expect) }
+            catch { expect(false,"recording safety: "+error.localizedDescription) }
+            print("FRAME RESULT \(bad) failures")
+            fflush(stdout)
+            NSApp.terminate(nil)
+        }
     }
 }

@@ -63,7 +63,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let frameRecord = FrameButton()
     let frameStop = FrameButton()
     let frameRecordHUD = NSTextField(labelWithString: "")
-    var stream: Capture?
+    // A sleeping display ends the capture and the clip, so stay awake while capturing.
+    var stream: Capture? { didSet { stayAwake(stream != nil) } }
+    private(set) var awake: NSObjectProtocol?
+    func stayAwake(_ on:Bool) {
+        if on, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleDisplaySleepDisabled],
+                                                          reason:"Sharing or recording a lecture")
+        } else if !on, let token = awake {
+            ProcessInfo.processInfo.endActivity(token)
+            awake = nil
+        }
+    }
+    private var lastIdleTick = 0.0
+    var resting: Bool {
+        !synthetic && stream == nil && !dirty && !showPreview && !recorder.recording && !recorder.finishing &&
+        guideSettle == nil && !guide.isDragging && !holdingPad && framing.crop == framing.target
+    }
     var captureID: CGDirectDisplayID?
     var pixelSize = CGSize.zero
     var live = false
@@ -137,6 +153,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         resetTimer()
+        if !synthetic { recoverClips() }
         if checking {
             if #available(macOS 14.4, *) {
                 Task { @MainActor in await PanelCheck(self).run() }
@@ -283,6 +300,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func resized(_ n: Notification) { dirty = true }
     @objc func screensChanged() {
+        NSScreen.forgetIdentities()
         guide.hide()
         guideSettle = nil
         let screens = NSScreen.screens
@@ -470,6 +488,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func tick() {
         let now = CACurrentMediaTime()
+        // Before sharing there is nothing to animate. Any action sets dirty and runs at once.
+        if resting {
+            guard now-lastIdleTick >= 0.2 else { return }
+            lastIdleTick = now
+        }
         if recorder.recording && now-lastRecordingHUD >= 0.25 { refreshRecordingHUD(now) }
         if guide.sizePanel?.isVisible == true && now > sizeBadgeUntil && !guide.isResizing { dirty = true }
         if showPreview {
@@ -508,10 +531,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !menuOpen && !holdingPad && !byGuide {
                 pollCaret(now,s)
                 if framing.auto, let d = framing.director, now >= d.next {
-                    let scene = live ? Director.scene(s):nil
+                    let rows = live ? Director.windowRows():[]
+                    let scene = live ? Director.scene(s,rows:rows):nil
                     let changed = d.changed(lastCapture,size:s.frame.size,region:scene?.box ?? framing.crop)
                     let point = ignore ? nil : sourcePoint(m,screen:s.frame)
-                    let aimed = live ? point.flatMap { Director.pointerWindow(s,point:$0) } : nil
+                    let aimed = live ? point.flatMap { Director.pointerWindow(s,point:$0,rows:rows) } : nil
                     framing.decide(now,scene:scene,changed:changed,pointedWindow:aimed)
                 }
             }

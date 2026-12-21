@@ -38,6 +38,9 @@ final class Renderer {
     private var cache: CVMetalTextureCache!
     private var texture: CVMetalTexture?
     private var image: Frame?
+    // Changes with every accepted frame, so the recorder can tell when nothing moved.
+    private(set) var revision = 0
+    var animated: Bool { image?.pattern == true }
     var completed: ((Double,Double)->Void)?
     var presented: ((Double,Double)->Void)?
     private let shader = """
@@ -112,6 +115,7 @@ final class Renderer {
     }
     func accept(_ next: Frame?) {
         image = next
+        revision &+= 1
         texture = nil
         guard let b = next?.buffer else { return }
         CVMetalTextureCacheCreateTextureFromImage(nil,cache,b,nil,.bgra8Unorm,

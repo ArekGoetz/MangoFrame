@@ -13,6 +13,13 @@ final class ClipWriter {
     private var pausedTotal = 0.0
     private var finalStem: String?
     private var fps: Int32 = 30
+    // A still slide produces identical frames. Send the encoder the same finished
+    // buffer again rather than rendering it and waiting for the GPU.
+    private struct Picture: Equatable {
+        let revision:Int, crop:CGRect, size:CGSize, format:Format, blank:Bool
+    }
+    private var latest: (picture:Picture,buffer:CVPixelBuffer)?
+    private(set) var rendered = 0, repeated = 0
     private(set) var finishing = false
     var recording: Bool { writer != nil && !finishing }
     var paused: Bool { recording && pauseStart != nil }
@@ -48,6 +55,8 @@ final class ClipWriter {
         }
         let (w,h) = dims
         let file = try AVAssetWriter(outputURL:url,fileType:.mp4)
+        // Write the index as we go, so a crash or power cut costs seconds, not the lecture.
+        file.movieFragmentInterval = CMTime(value:5,timescale:1)
         let track = AVAssetWriterInput(mediaType:.video,outputSettings:[
             AVVideoCodecKey:AVVideoCodecType.h264, AVVideoWidthKey:w,AVVideoHeightKey:h,
             AVVideoCompressionPropertiesKey:[AVVideoExpectedSourceFrameRateKey:fps,AVVideoAverageBitRateKey:fps*240_000*(resolution == .uhd ? 3:1),AVVideoMaxKeyFrameIntervalKey:fps*2]])
@@ -62,6 +71,7 @@ final class ClipWriter {
         file.startSession(atSourceTime:.zero)
         self.fps = Int32(fps); startTime = now; last = -1
         pauseStart = nil; pausedTotal = 0; finalStem = nil
+        latest = nil; rendered = 0; repeated = 0
         writer = file; input = track; pixels = adaptor
     }
 
@@ -95,9 +105,19 @@ final class ClipWriter {
         if writer.status == .failed { throw writer.error ?? Failure("Encoding failed.") }
         let tick = Int(((now-startTime-pausedTotal)*Double(fps)).rounded())
         guard tick >= 0,tick > last,input.isReadyForMoreMediaData,let pool = pixels.pixelBufferPool else { return false }
-        var raw:CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(nil,pool,&raw) == kCVReturnSuccess,
-              let buffer = raw,gpu.exportFrame(f,buffer,now) else { throw Failure("Could not render movie frame.") }
+        let picture = Picture(revision:gpu.revision,crop:f.crop,size:f.size,format:f.format,blank:f.blank)
+        let buffer:CVPixelBuffer
+        if let latest, latest.picture == picture, f.blank || !gpu.animated {
+            buffer = latest.buffer
+            repeated += 1
+        } else {
+            var raw:CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil,pool,&raw) == kCVReturnSuccess,
+                  let fresh = raw,gpu.exportFrame(f,fresh,now) else { throw Failure("Could not render movie frame.") }
+            buffer = fresh
+            latest = (picture,fresh)
+            rendered += 1
+        }
         guard pixels.append(buffer,withPresentationTime:CMTime(value:Int64(tick),timescale:fps)) else {
             throw writer.error ?? Failure("Cannot append movie frame.")
         }
@@ -107,7 +127,53 @@ final class ClipWriter {
 
     private func clear() {
         writer = nil; input = nil; pixels = nil; finishing = false
-        pauseStart = nil; pausedTotal = 0; finalStem = nil
+        pauseStart = nil; pausedTotal = 0; finalStem = nil; latest = nil
+    }
+
+    /// A failed recording keeps whatever reached the disk. Never delete a lecture.
+    static func salvage(_ url:URL,stem:String?,_ reason:Error?) -> Error {
+        let why = reason?.localizedDescription ?? "Movie did not finish."
+        let size = (try? FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard let stem, size > 0 else {
+            try? FileManager.default.removeItem(at:url)
+            return reason ?? Failure(why)
+        }
+        let folder = url.deletingLastPathComponent()
+        for index in 1...1000 {
+            let target = folder.appendingPathComponent(stem+"_recovered"+(index == 1 ? "":"_"+String(index))+".mp4")
+            do {
+                try FileManager.default.moveItem(at:url,to:target)
+                return Failure("Recording stopped: "+why+" The part already saved is "+target.lastPathComponent)
+            } catch let err as NSError where err.domain == NSCocoaErrorDomain && err.code == NSFileWriteFileExistsError {
+                continue
+            } catch { break }
+        }
+        return Failure("Recording stopped: "+why+" The part already saved is "+url.path)
+    }
+
+    /// Give a visible name to playable recordings left hidden by a crash. Nothing is deleted.
+    static func recoverAbandoned(in movies:URL,before launch:Date) async -> [URL] {
+        let fm = FileManager.default
+        let root = movies.appendingPathComponent("MangoFrame",isDirectory:true)
+        var found = [URL]()
+        for year in (try? fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? [] {
+            for file in (try? fm.contentsOfDirectory(at:year,includingPropertiesForKeys:[.creationDateKey])) ?? []
+            where file.lastPathComponent.hasPrefix(".recording-") && file.pathExtension == "mp4" {
+                // A clip started since launch belongs to this session.
+                let made = (try? file.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? launch
+                guard made < launch else { continue }
+                guard (try? await AVURLAsset(url:file).load(.isPlayable)) == true else { continue }
+                let df = DateFormatter()
+                df.locale = Locale(identifier:"en_US_POSIX")
+                df.calendar = Calendar(identifier:.gregorian)
+                df.dateFormat = "MM-dd_HH-mm-ss"
+                let stem = df.string(from:made)+"_recovered"
+                var target = year.appendingPathComponent(stem+".mp4")
+                if fm.fileExists(atPath:target.path) { target = year.appendingPathComponent(stem+"_"+UUID().uuidString+".mp4") }
+                if (try? fm.moveItem(at:file,to:target)) != nil { found.append(target) }
+            }
+        }
+        return found
     }
 
     func finish(_ callback:@escaping (Result<URL,Error>)->Void) {
@@ -124,8 +190,7 @@ final class ClipWriter {
         let end = CMTime(value:Int64(last+1),timescale:fps)
         let stem = finalStem
         if file.status == .failed || file.status == .cancelled {
-            let err = file.error ?? Failure("Movie did not finish.")
-            try? FileManager.default.removeItem(at:file.outputURL)
+            let err = Self.salvage(file.outputURL,stem:stem,file.error)
             clear()
             DispatchQueue.main.async { callback(.failure(err)) }
             return
@@ -135,8 +200,7 @@ final class ClipWriter {
         file.finishWriting {
             let result: Result<URL,Error>
             if file.status != .completed {
-                try? FileManager.default.removeItem(at:file.outputURL)
-                result = .failure(file.error ?? Failure("Movie did not finish."))
+                result = .failure(Self.salvage(file.outputURL,stem:stem,file.error))
             } else if let stem {
                 do { result = .success(try Self.finalizeName(file.outputURL,stem:stem,seconds:end.seconds)) }
                 catch {
@@ -175,6 +239,21 @@ final class ClipWriter {
 }
 
 extension App {
+    func recoverClips() {
+        // Another running copy may still be writing its own hidden file.
+        let mine = getpid()
+        guard let id = Bundle.main.bundleIdentifier,
+              !NSRunningApplication.runningApplications(withBundleIdentifier:id).contains(where:{ $0.processIdentifier != mine }),
+              let movies = FileManager.default.urls(for:.moviesDirectory,in:.userDomainMask).first,
+              FileManager.default.fileExists(atPath:movies.appendingPathComponent("MangoFrame").path) else { return }
+        let launch = Date()
+        Task { @MainActor in
+            let files = await ClipWriter.recoverAbandoned(in:movies,before:launch)
+            guard let last = files.last else { return }
+            self.clipNote = "Recovered an unfinished recording: "+last.lastPathComponent
+            self.dashboard.refresh()
+        }
+    }
     func startClip() {
         guard live,stream != nil,!framing.blank,!checking,!verifying,!recorder.recording,!recorder.finishing else { return }
         do {
@@ -183,6 +262,7 @@ extension App {
             try recorder.beginNamed(in:movies,framing.format,fps:fps,at:now,resolution:resolution)
             try recorder.append(gpu,framing,now)
             clipNote = "Recording to Movies · video only"
+            error = nil
         } catch { self.error = error.localizedDescription; endClip() }
         updateStatus()
     }

@@ -5,7 +5,18 @@ import CoreMedia
 
 extension NSScreen {
     var displayID: CGDirectDisplayID { (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value }
+    // The UUID lookup is comparatively slow and used several times per tick.
+    // Main thread only. Cleared whenever the display configuration changes.
+    private static var identities = [CGDirectDisplayID:String]()
+    static func forgetIdentities() { identities.removeAll() }
     var identity: String {
+        let id = displayID
+        if let known = Self.identities[id] { return known }
+        let value = lookUpIdentity()
+        Self.identities[id] = value
+        return value
+    }
+    func lookUpIdentity() -> String {
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else { return "id-\(displayID)" }
         return CFUUIDCreateString(nil,uuid) as String
     }
@@ -61,7 +72,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.captureResolution = .best
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value:1,timescale:fps)
-        config.queueDepth = 3
+        // The renderer, the pending slot and the GPU can each hold a frame.
+        config.queueDepth = 5
         config.showsCursor = true
         config.capturesAudio = false
         let s = SCStream(filter:filter,configuration:config,delegate:self)

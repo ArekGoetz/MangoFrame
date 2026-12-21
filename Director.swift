@@ -43,8 +43,11 @@ final class Director {
         dwell = (window,p,now,now,1)
         return nil
     }
-    static func pointerWindow(_ display:NSScreen,point:CGPoint) -> UInt32? {
-        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return nil }
+    // One snapshot serves both the scene and the pointer lookup.
+    static func windowRows() -> [[String:Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+    }
+    static func pointerWindow(_ display:NSScreen,point:CGPoint,rows:[[String:Any]]) -> UInt32? {
         let original = pixelCrop(CGRect(origin:point,size:.zero),source:display.frame.size,pixels:display.quartzFrame.size)
         let global = CGPoint(x:display.quartzFrame.minX+original.minX,y:display.quartzFrame.minY+original.minY)
         for r in rows {
@@ -148,9 +151,8 @@ final class Director {
         var popup: CGRect?
     }
     // Look at visible bounds only, not titles, document names or accessibility text.
-    static func scene(_ display:NSScreen) -> Scene? {
-        guard let id = NSWorkspace.shared.frontmostApplication?.processIdentifier, id != getpid(),
-              let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return nil }
+    static func scene(_ display:NSScreen,rows:[[String:Any]]) -> Scene? {
+        guard let id = NSWorkspace.shared.frontmostApplication?.processIdentifier, id != getpid() else { return nil }
         var visible:[(UInt32,CGRect)] = []
         for r in rows where r[kCGWindowOwnerPID as String] as? pid_t == id {
             guard let layer = r[kCGWindowLayer as String] as? Int, (0...12).contains(layer),
