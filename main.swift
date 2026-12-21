@@ -1,6 +1,7 @@
 import AppKit
 import MetalKit
 import ApplicationServices
+import AVFoundation
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let checking = CommandLine.arguments.contains("--check-panel")
@@ -15,7 +16,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var quitAfterSave = false
     var lastCapture:CVPixelBuffer?
     var clipNote = ""
-    var guideRequested = true
+    var camera: CameraFeed?
+    var cameraWanted = false
+    var cameraNote: String?
+    let quitMenu = NSMenu()
     var syntheticGuideVerified = false
     var previousOBS: CGRect?
     var renderingOBS = false
@@ -62,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let frameMenu = FrameButton()
     let frameRecord = FrameButton()
     let frameStop = FrameButton()
+    let frameQuit = FrameButton()
     let frameRecordHUD = NSTextField(labelWithString: "")
     // A sleeping display ends the capture and the clip, so stay awake while capturing.
     var stream: Capture? { didSet { stayAwake(stream != nil) } }
@@ -106,6 +111,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       preferred:UserDefaults.standard.string(forKey:"ChosenProjector"))
         _ = route.reconcile(NSScreen.screens.map(\.identity),mirrored:mirrors)
         framing = Framing(screen.frame.size)
+        setZoomSnap(screen)
         plan.viewport = OutputPlan.initialViewport(visible:screen.visibleFrame.size,scale:screen.backingScaleFactor)
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         if isolated { status.isVisible = false }
@@ -115,18 +121,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !checking && !verifying && !frameCheck {
             let prefs = UserDefaults.standard
             route.externalEnabled = prefs.object(forKey:"ExternalEnabled") as? Bool ?? true
-            previewSize = prefs.bool(forKey:"BigPreview") ? .large:.small
+            previewSize = prefs.bool(forKey:"LargePreview") ? .large:.small
             fps = prefs.integer(forKey:"FPS") == 60 ? 60:30
             framing.fine = prefs.bool(forKey:"Fine")
             framing.director = Director(prefs)
             if prefs.bool(forKey:"Cinema") { framing.change(.cinema) }
             resolution = Resolution(rawValue:prefs.integer(forKey:"OutputResolution")) ?? .hd
             framing.setCrop(resolution.crop(framing.format,source:screen.frame.size,pixels:screen.pixels,startup:true))
-            status.menu = nil
-            status.button?.target = self
-            status.button?.action = #selector(showDashboard)
+            quitMenu.delegate = self
+            status.menu = quitMenu
         }
-        status.button?.toolTip = "MangoFrame • Choose source and start sharing"
         if checking || verifying { showPreview = true }
         setupPreview()
         if !checking && !verifying { setupFrameControls(); sizeBadgeUntil = CACurrentMediaTime()+5 }
@@ -143,6 +147,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         updateStatus()
         NotificationCenter.default.addObserver(self,selector:#selector(screensChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(cameraLeft),name:AVCaptureDevice.wasDisconnectedNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(resized),name:NSWindow.didResizeNotification,object:nil)
         if verifying {
             test = Verification()
@@ -160,9 +165,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else { NSApp.terminate(nil) }
         }
     }
+    static let zoomStep: CGFloat = 240
+    func setZoomSnap(_ s:NSScreen) { framing.zoomSnap = Self.zoomStep*s.frame.width/s.pixels.width }
+    // Moves run at the display's own rate; everything else at the chosen 30 or 60 fps.
+    private(set) var tickRate = 0
+    var moving: Bool { guideSettle != nil || (!framing.blank && framing.crop != framing.target) }
+    static func rate(fps:Int,moving:Bool,display:Int) -> Int { moving ? max(fps,min(120,max(60,display))) : fps }
+    func pace() {
+        guard !synthetic, timer != nil else { return }
+        if Self.rate(fps:fps,moving:moving,display:source?.maximumFramesPerSecond ?? 60) != tickRate { resetTimer() }
+    }
     func resetTimer() {
         timer?.invalidate()
-        let t = Timer(timeInterval:1/Double(verifying || checking ? 60:fps),repeats:true) { [weak self] _ in self?.tick() }
+        tickRate = verifying || checking ? 60 : Self.rate(fps:fps,moving:moving,display:source?.maximumFramesPerSecond ?? 60)
+        let t = Timer(timeInterval:1/Double(tickRate),repeats:true) { [weak self] _ in self?.tick() }
         timer = t
         RunLoop.main.add(t,forMode:.common)
     }
@@ -177,6 +193,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
         guide.hide()
+        camera?.stop()
         stream?.stop()
     }
 
@@ -331,6 +348,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fine = framing.fine, director = framing.director
         framing = Framing(s.frame.size,framing.format)
         framing.fine = fine; framing.director = director
+        setZoomSnap(s)
         if !checking && !verifying {
             framing.setCrop(resolution.crop(framing.format,source:s.frame.size,pixels:s.pixels))
         }
@@ -441,6 +459,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dirty = true
         updateStatus()
         if a == .blank || (held && a.step?.isZoom == false) { draw(CACurrentMediaTime()) }
+        pace()
     }
     func refreshControls() {
         for button in pads + guide.buttons {
@@ -456,14 +475,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func updateStatus() {
         refreshControls()
         syncFrameRecorder()
-        let mode = (framing.blank ? "BLACK • " : "") + (live ? "LIVE" : stream == nil ? (synthetic ? "TEST" : "READY") : "STARTING")
-        let state = (recorder.recording ? (recorder.paused ? "Ⅱ PAUSED · " : "● REC · ") : recorder.finishing ? "Saving · " : "")+mode+" · "+(framing.auto ? "AUTO" : "HOLD")+(error == nil ? "" : " !")
+        let words = Self.statusWords(recording:recorder.recording,paused:recorder.paused,saving:recorder.finishing,live:live,
+                                     starting:stream != nil && !live,previewOnly:previewOnlySession,blank:framing.blank,problem:error != nil)
+        let state = words+(framing.auto ? "A" : "M")
         if state != lastState {
-            status.button?.title = "▣ "+state
+            status.button?.title = "▣ "+words
             lastState = state
             dashboard.refresh()
         }
-        status.button?.toolTip = error ?? (live ? "LIVE • Selected screen" : "Choose Show preview or Start sharing")
+        status.button?.toolTip = error ?? "MangoFrame: "+words
+    }
+    static func statusWords(recording:Bool,paused:Bool,saving:Bool,live:Bool,starting:Bool,previewOnly:Bool,blank:Bool,problem:Bool) -> String {
+        let words = recording ? (paused ? "Recording paused" : "Recording") : saving ? "Saving video…" :
+            problem ? "Needs attention" : starting ? "Starting…" : live ? (previewOnly ? "Preview only" : "Sharing") : "Not sharing"
+        return words+(blank ? ", screen blanked" : "")
     }
 
     func pollCaret(_ now: Double,_ s: NSScreen) {
@@ -557,12 +582,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             catch { self.error = error.localizedDescription; endClip() }
         }
         test?.step(self,now)
+        pace()
     }
     var guideAllowed: Bool {
-        guard let s = source, guideRequested else { return false }
+        guard let s = source else { return false }
         let testOnly = (checking || verifying) && syntheticGuideVerified && stream == nil && patternFrame != nil
         let startupGuide = !checking && !verifying && stream == nil
-        return CropGuide.eligible(requested:guideRequested,blank:framing.blank,
+        return CropGuide.eligible(blank:framing.blank,
             mirror:CGDisplayIsInMirrorSet(s.displayID) != 0,active:live || testOnly || startupGuide,
             excluded:startupGuide || testOnly || (stream?.filteredSource == s.displayID && s.pixels == pixelSize))
     }
@@ -574,8 +600,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if p >= 1 || settle.to != framing.crop { guideSettle = nil }
             else {
                 let eased = (1-cos(.pi*p))/2
-                crop.size = CGSize(width:settle.from.width+(settle.to.width-settle.from.width)*eased,
-                                   height:settle.from.height+(settle.to.height-settle.from.height)*eased)
+                func mix(_ a:CGFloat,_ b:CGFloat) -> CGFloat { a+(b-a)*eased }
+                crop = CGRect(x:mix(settle.from.minX,settle.to.minX),y:mix(settle.from.minY,settle.to.minY),
+                              width:mix(settle.from.width,settle.to.width),height:mix(settle.from.height,settle.to.height))
             }
         }
         let pixels = s.pixels
@@ -608,6 +635,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if menu === quitMenu {
+            // The controls live in the frame. Offer another way in only while it is hidden.
+            if !guide.visible {
+                let show = NSMenuItem(title:"Show controls…",action:#selector(showControls),keyEquivalent:"")
+                show.target = self; menu.addItem(show); menu.addItem(.separator())
+            }
+            let quit = NSMenuItem(title:"Quit MangoFrame",action:#selector(command(_:)),keyEquivalent:"q")
+            quit.target = self; quit.tag = 106; menu.addItem(quit)
+            return
+        }
         func item(_ title: String,_ tag: Int,_ check: Bool = false,_ obj: Any? = nil,_ parent: NSMenu? = nil) -> NSMenuItem {
             let i = NSMenuItem(title:title,action:#selector(command(_:)),keyEquivalent:"")
             i.target = self
@@ -645,7 +682,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if s.identity != route.source && !mirrors.contains(s.identity) && !mirrors.contains(route.source) { _ = item(s.screenLabel,102,s.identity == route.activeProjector,s.identity,dst) }
         }
         if obsVisible { _ = item("Bring OBS window forward",109) }
-        _ = item("Local crop outline",116,guideRequested)
         menu.addItem(.separator())
         let shape = sub("Aspect   ·   "+framing.format.title)
         for f in Format.allCases { _ = item(f.title,103,framing.format == f,f.rawValue,shape) }
@@ -698,6 +734,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item("Shortcuts",-1).submenu = advanced
         }
     }
+    @objc func showControls() { DispatchQueue.main.async { self.showDashboard() } }
     @objc func command(_ sender: NSMenuItem) {
         if let a = Action(rawValue:sender.tag) { performAction(a); return }
         switch sender.tag {
@@ -760,16 +797,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let wasActive = route.activeProjector
             route.enableExternal(!route.externalEnabled,connected:NSScreen.screens.map(\.identity),mirrored:mirrors)
             if wasActive != route.activeProjector { layoutOutput() }
-        case 116:
-            guideRequested.toggle()
-            if !guideRequested { guide.hide() }
         case 110,111: openPrivacyPane(sender.tag)
         case 113: restartInTest()
         default: break
         }
         if !checking && !verifying {
             UserDefaults.standard.set(route.externalEnabled,forKey:"ExternalEnabled")
-            UserDefaults.standard.set(previewSize == .large,forKey:"BigPreview")
+            UserDefaults.standard.set(previewSize == .large,forKey:"LargePreview")
             if !framing.format.isNative { UserDefaults.standard.set(framing.format == .cinema,forKey:"Cinema") }
         }
         dirty = true

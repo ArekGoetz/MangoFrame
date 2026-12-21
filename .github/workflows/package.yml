@@ -1,7 +1,7 @@
 name: Package
 on:
   push:
-    branches: [packaging, improvements]
+    branches: [main, next]
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,12 +33,11 @@ jobs:
       - name: Frame and recording checks
         timeout-minutes: 8
         run: |
-          open -g -n -W --stdout frame.txt build/MangoFrame.app --args --isolated --frame-check
+          open -g -n -W --stdout frame.txt build/MangoFrame.app --args --isolated --frame-check --pictures
           cat frame.txt
           grep -q '^FRAME RESULT 0 failures$' frame.txt
       - name: Panel and movie checks
         timeout-minutes: 8
-        continue-on-error: true
         run: ./check-panel.sh
       - uses: actions/upload-artifact@v4
         with:

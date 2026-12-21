@@ -179,6 +179,14 @@ struct Framing {
     private(set) var auto = true
     var autoZoom = true
     var fine = false
+    // Width step for preview-pad and shortcut zoom, in source points. Zero disables it.
+    var zoomSnap: CGFloat = 0
+    private func zoomWidth(_ level:CGFloat) -> CGFloat {
+        let w = wide.width/level
+        // Fit always means the whole available width, even between two multiples.
+        guard zoomSnap > 0, level > 1 else { return w }
+        return min(wide.width,max(1,(w/zoomSnap).rounded(.toNearestOrAwayFromZero))*zoomSnap)
+    }
     var stops: [CGFloat] { fine ? [1, pow(3,0.2), pow(3,0.4), pow(3,0.6), pow(3,0.8), 3] : Self.presets }
     var director: Director?
     var travel: CGSize {
@@ -304,6 +312,8 @@ struct Framing {
     // Repeated presses accumulate against the pending manual endpoint, not a stale frame.
     private var base: CGRect { auto ? crop : target }
     static let duration = 0.36
+    static let zoomOutDuration = 0.65
+    static func duration(_ step:Step) -> Double { step == .minus ? zoomOutDuration : duration }
     static let automaticZoomDuration = 1.8
     private var glideDuration = Self.duration
     private var initialSlope: CGFloat = 0
@@ -329,16 +339,14 @@ struct Framing {
     private func manualEndpoint(_ step:Step, held:Bool) -> CGRect? {
         guard !blank else { return nil }
         if step.isZoom {
-            let current = wide.width/base.width
-            let level: CGFloat?
-            if step == .plus {
-                level = held ? 3 : stops.first { $0 > current+1e-10 }
-            } else {
-                level = held ? 1 : stops.last { $0 < current-1e-10 }
-            }
-            guard let level, step == .plus ? level > current+1e-10 : level < current-1e-10 else { return nil }
-            // Compute the width from Fit, so revisiting a stop never accumulates drift.
-            let w = wide.width/level, h = w/format.ratio
+            // Compute widths from Fit, so revisiting a stop never accumulates drift.
+            // Neighbouring stops can share a snapped width; take the first real change.
+            let b = base.width
+            let next = step == .plus
+                ? (held ? [3] : stops).map(zoomWidth).first { $0 < b-1e-7 }
+                : (held ? [1] : stops.reversed()).map(zoomWidth).first { $0 > b+1e-7 }
+            guard let w = next else { return nil }
+            let h = w/format.ratio
             return CGRect(x:min(max(0,size.width-w),max(0,base.midX-w/2)),
                           y:min(max(0,size.height-h),max(0,base.midY-h/2)),width:w,height:h)
         }
@@ -356,7 +364,8 @@ struct Framing {
     mutating func move(_ step: Step, at t: Double, held:Bool = false) -> Bool {
         advance(t)
         guard let next = manualEndpoint(step,held:held) else { return false }
-        let slope = continuingSlope(toward:next,at:t)
+        let time = Self.duration(step)
+        let slope = min(2,continuingSlope(toward:next,at:t)*CGFloat(time/glideDuration))
         if auto { director?.correct(step, held:held, at:t) }
         setAuto(false)
         if step.isZoom { oneToOne = false }
@@ -368,7 +377,7 @@ struct Framing {
             lastCue = "Edge"
             decisions += 1
         } else {
-            glide(next,"Manual",t,slope:slope)
+            glide(next,"Manual",t,slope:slope,lasting:time)
         }
         return true
     }
@@ -401,7 +410,7 @@ struct Framing {
         // Reversals start at rest. Bound inherited velocity to keep the curve monotone.
         return max(0,min(2,slope))
     }
-    private mutating func glide(_ next: CGRect, _ cue: String, _ t: Double, slope: CGFloat = 0) {
+    private mutating func glide(_ next: CGRect, _ cue: String, _ t: Double, slope: CGFloat = 0, lasting: Double = Self.duration) {
         if auto, let director, !director.committing {
             director.offer(next,cue:cue,at:t)
             return
@@ -409,7 +418,7 @@ struct Framing {
         guard next != target else { return }
         from = crop
         start = t
-        glideDuration = auto && abs(next.width-crop.width)>1 ? Self.automaticZoomDuration : Self.duration
+        glideDuration = auto && abs(next.width-crop.width)>1 ? Self.automaticZoomDuration : lasting
         target = next
         initialSlope = slope
         lastCue = cue
@@ -572,26 +581,32 @@ extension Framing {
                       y:origin(crop.minY,point.y,crop.height,size.height),
                       width:crop.width,height:crop.height)
     }
+    static let cornerSnap: CGFloat = 48
+    // Keep the frame's centre until an edge of the screen stops it, then grow one-sided.
+    private func centered(_ width:CGFloat,on base:CGRect) -> CGRect {
+        let h = width/format.ratio
+        return CGRect(x:min(max(0,size.width-width),max(0,base.midX-width/2)),
+                      y:min(max(0,size.height-h),max(0,base.midY-h/2)),width:width,height:h)
+    }
     func snappedCorner(_ draft:CGRect, base:CGRect, pixels:CGSize) -> CGRect {
         guard pixels.width>0, size.width>0 else { return draft }
-        let scale = pixels.width/size.width
-        let minW = min(base.width,wide.width/3)
-        let maxW = min(size.width-base.minX,(size.height-base.minY)*format.ratio)
-        let low = ceil(minW*scale/16-1e-9), high = floor(maxW*scale/16+1e-9)
+        let step = Self.cornerSnap, scale = pixels.width/size.width
+        // A drag to the limit means Fit, which need not be a multiple of the step.
+        if draft.width >= wide.width-1e-6 { return draft }
+        let low = ceil(min(base.width,wide.width/3)*scale/step-1e-9), high = floor(wide.width*scale/step+1e-9)
         guard low <= high else { return draft }
-        let n = min(high,max(low,(draft.width*scale/16).rounded(.toNearestOrAwayFromZero)))
-        let w = n*16/scale
-        return CGRect(origin:draft.origin,size:CGSize(width:w,height:w/format.ratio))
+        let n = min(high,max(low,(draft.width*scale/step).rounded(.toNearestOrAwayFromZero)))
+        return centered(n*step/scale,on:base)
     }
 
-    // Standard corner drag, keeping the opposite corner fixed and preserving aspect.
+    // Lower-right corner drag. The corner follows the pointer while the frame is centred;
+    // once the left side meets the screen edge, only the right side moves.
     func cornerCrop(from base:CGRect, delta:CGPoint) -> CGRect {
         let r = format.ratio
-        let requested = base.width + (delta.x+delta.y/r)/(1+1/(r*r))
-        let minW = min(base.width,wide.width/3)
-        let maxW = min(size.width-base.minX,(size.height-base.minY)*r)
-        let w = min(maxW,max(minW,requested))
-        return CGRect(x:base.minX,y:base.minY,width:w,height:w/r)
+        let pull = (delta.x+delta.y/r)/(1+1/(r*r))
+        var w = base.width+2*pull
+        if w > 2*base.midX { w = base.maxX+pull }
+        return centered(min(wide.width,max(min(base.width,wide.width/3),w)),on:base)
     }
     mutating func resizeCorner(from base:CGRect,delta:CGPoint,at now:Double) {
         let next = cornerCrop(from:base,delta:delta)

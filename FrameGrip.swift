@@ -30,16 +30,27 @@ class HoverGrip: NSView {
 private let amber = NSColor(srgbRed:1,green:0.72,blue:0.24,alpha:0.94)
 enum CornerStyle {
     case bottomLeft, upperRight, bottomRight
+    /// Rounded tips and a gently bowed inner side.
     func triangle(_ bounds:CGRect) -> NSBezierPath {
         let x = bounds.maxX-1,y = bounds.maxY-1
-        let v:[CGPoint]
+        let c:CGPoint,a:CGPoint,b:CGPoint
         switch self {
-        case .bottomLeft: v = [CGPoint(x:1,y:1),CGPoint(x:x,y:1),CGPoint(x:1,y:y)]
-        case .upperRight: v = [CGPoint(x:x,y:y),CGPoint(x:x,y:1),CGPoint(x:1,y:y)]
-        case .bottomRight: v = [CGPoint(x:x,y:1),CGPoint(x:1,y:1),CGPoint(x:x,y:y)]
+        case .bottomLeft: (c,a,b) = (CGPoint(x:1,y:1),CGPoint(x:x,y:1),CGPoint(x:1,y:y))
+        case .upperRight: (c,a,b) = (CGPoint(x:x,y:y),CGPoint(x:x,y:1),CGPoint(x:1,y:y))
+        case .bottomRight: (c,a,b) = (CGPoint(x:x,y:1),CGPoint(x:1,y:1),CGPoint(x:x,y:y))
         }
-        let p = NSBezierPath(); p.move(to:v[0]); p.line(to:v[1]); p.line(to:v[2]); p.close()
-        return p
+        func mix(_ p:CGPoint,_ q:CGPoint,_ t:CGFloat) -> CGPoint { CGPoint(x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t) }
+        let bow = mix(c,mix(a,b,0.5),1.42), r = min(bounds.width,bounds.height)*0.085
+        let p = CGMutablePath()
+        p.move(to:c)
+        p.addArc(tangent1End:a,tangent2End:bow,radius:r)
+        p.addQuadCurve(to:mix(b,bow,0.3),control:bow)
+        p.addArc(tangent1End:b,tangent2End:c,radius:r)
+        p.closeSubpath()
+        return NSBezierPath(cgPath:p)
+    }
+    static func fill(active:Bool) -> NSColor {
+        active ? NSColor(srgbRed:0.36,green:0.21,blue:0.04,alpha:0.92) : NSColor(srgbRed:0.20,green:0.115,blue:0.02,alpha:0.82)
     }
 }
 final class FrameGrip: HoverGrip {
@@ -70,7 +81,7 @@ final class FrameGrip: HoverGrip {
         needsDisplay = true; onEnd?(commit)
     }
     override func draw(_ dirtyRect:NSRect) {
-        (hovered || tracking ? NSColor(srgbRed:0.31,green:0.19,blue:0.08,alpha:0.88) : NSColor(white:0.11,alpha:0.60)).setFill()
+        CornerStyle.fill(active:hovered || tracking).setFill()
         CornerStyle.bottomRight.triangle(bounds).fill()
         let arrow = NSBezierPath(); arrow.lineWidth = 1.5
         arrow.lineCapStyle = .round; arrow.lineJoinStyle = .round
@@ -115,7 +126,7 @@ final class MoveGrip: HoverGrip {
         onFinish?(false)
     }
     override func draw(_ dirtyRect:NSRect) {
-        (hovered || tracking ? NSColor(srgbRed:0.31,green:0.19,blue:0.08,alpha:0.88) : NSColor(white:0.11,alpha:0.60)).setFill()
+        CornerStyle.fill(active:hovered || tracking).setFill()
         corner.triangle(bounds).fill()
         amber.setFill()
         for x in 0...3 { for y in 0...2 where x+y<=4 {
@@ -126,6 +137,13 @@ final class MoveGrip: HoverGrip {
     }
 }
 final class FrameButton: NSButton {
+    static let dot: NSImage = {
+        let i = NSImage(size:NSSize(width:9,height:9),flipped:false) { r in
+            NSColor.black.setFill(); NSBezierPath(ovalIn:r).fill(); return true
+        }
+        i.isTemplate = true
+        return i
+    }()
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 }
@@ -139,10 +157,13 @@ extension App {
         frameRecord.target = self; frameRecord.action = #selector(frameRecordAction(_:))
         frameStop.target = self; frameStop.action = #selector(frameStopAction(_:))
         frameStop.title = "■"; frameStop.toolTip = "Stop recording"; frameStop.setAccessibilityLabel("Stop recording")
-        let row = NSStackView(views:[menu])
+        frameQuit.title = "✕"; frameQuit.target = NSApp; frameQuit.action = #selector(NSApplication.terminate(_:))
+        frameQuit.toolTip = "Quit MangoFrame"; frameQuit.setAccessibilityLabel("Quit MangoFrame")
+        frameQuit.isBordered = false; frameQuit.contentTintColor = NSColor(white:0.95,alpha:0.85)
+        let row = NSStackView(views:[menu,frameQuit])
         let recordRow = NSStackView(views:[frameRecord,frameStop,frameRecordHUD])
         recordRow.orientation = .horizontal; recordRow.alignment = .centerY; recordRow.spacing = 2
-        recordRow.edgeInsets = NSEdgeInsets(top:0,left:1,bottom:0,right:4)
+        recordRow.edgeInsets = NSEdgeInsets(top:0,left:3,bottom:0,right:3)
         recordRow.detachesHiddenViews = true
         recordRow.wantsLayer = true
         recordRow.layer?.backgroundColor = NSColor(white:0.10,alpha:0.57).cgColor
@@ -157,8 +178,9 @@ extension App {
         row.wantsLayer = true
         row.layer?.backgroundColor = NSColor(white:0.12,alpha:0.70).cgColor
         row.layer?.cornerRadius = 10
-        for (b,w) in [(menu,CGFloat(101)),(frameRecord,CGFloat(29)),(frameStop,CGFloat(29))] {
-            b.font = .systemFont(ofSize:11,weight:.semibold); b.bezelStyle = .rounded
+        for (b,w) in [(menu,CGFloat(101)),(frameRecord,CGFloat(29)),(frameStop,CGFloat(29)),(frameQuit,CGFloat(20))] {
+            b.font = .systemFont(ofSize:11,weight:.semibold)
+            if b.isBordered { b.bezelStyle = .rounded }
             b.widthAnchor.constraint(equalToConstant:w).isActive = true
             b.heightAnchor.constraint(equalToConstant:24).isActive = true
         }
@@ -242,7 +264,11 @@ extension App {
     func syncFrameRecorder() {
         guard guide.topRow != nil else { return }
         let title = recorder.recording ? (recorder.paused ? "Resume recording" : "Pause recording") : "Record video"
-        frameRecord.title = recorder.recording ? (recorder.paused ? "▶" : "Ⅱ") : "●"
+        frameRecord.title = recorder.recording ? (recorder.paused ? "▶" : "Ⅱ") : ""
+        // A drawn dot sits exactly in the middle; the text glyph did not.
+        frameRecord.image = recorder.recording ? nil : FrameButton.dot
+        frameRecord.imagePosition = recorder.recording ? .noImage : .imageOnly
+        guide.border = recorder.recording ? (recorder.paused ? .paused : .recording) : .normal
         frameRecord.contentTintColor = recorder.recording ? NSColor(white:0.94,alpha:1) : NSColor.systemRed.withAlphaComponent(0.85)
         frameStop.isHidden = !recorder.recording
         frameRecordHUD.isHidden = !recorder.recording

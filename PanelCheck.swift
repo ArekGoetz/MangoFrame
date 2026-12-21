@@ -157,8 +157,6 @@ final class PanelCheck {
                 else { throw Failure("Unsafe synthetic guide test context") }
                 app.syntheticGuideVerified = true
             }
-            let guide = NSMenuItem()
-            guide.tag = 116
             app.draw(CACurrentMediaTime())
             let outline = app.guide
             expect("Synthetic test fixture enables the guide",app.syntheticGuideVerified && outline.visible)
@@ -176,14 +174,12 @@ final class PanelCheck {
             expect("Second six-button strip inside guide",outline.buttons.count == 6 &&
                    outline.padWindow?.isVisible == true && outline.buttons.map(\.tag) == tiles.map(\.tag) &&
                    outline.buttons.map(\.isEnabled) == tiles.map(\.isEnabled))
-            let scale = app.source!.backingScaleFactor
-            expect("Continuous feathered corners and empty center",outline.rings.count == 26 && outline.rings.enumerated().allSatisfy { n,ring in
-                guard let path = ring.path else { return false }
-                let mid = CGPoint(x:outline.edge.bounds.midX+CropGuide.glow,y:outline.edge.bounds.midY+CropGuide.glow)
-                return !path.contains(mid,using:.evenOdd) && abs(path.boundingBox.minX-CropGuide.glow+CGFloat(n+1))<0.001 &&
-                    ring.fillRule == .evenOdd && ring.shadowOpacity == 0
-            })
-            _ = scale
+            // Along a side and out through a corner: solid line, then an even fade to nothing.
+            let side = stride(from:CGFloat(25.5),to:0,by:-1).map { CropGuide.glowAlpha($0,30,line:1) }
+            let diagonal = stride(from:CGFloat(25.5),to:0,by:-1).map { CropGuide.glowAlpha($0,$0,line:1) }
+            expect("Continuous feathered corners and empty center",[side,diagonal].allSatisfy { zip($0,$0.dropFirst()).allSatisfy { $0 >= $1 } } &&
+                   side[0] > 0.5 && diagonal.last == 0 && CropGuide.glowAlpha(26.5,30,line:1) == 1 && CropGuide.glowAlpha(30,30,line:1) == 0 &&
+                   outline.glowLayer.contents != nil && outline.glowLayer.frame == outline.edge.bounds.insetBy(dx:-CropGuide.glow,dy:-CropGuide.glow))
             let fixed = 12.5
             func audienceBytes() -> [UInt8] {
                 let frame = Frame(buffer:app.patternFrame!.buffer,time:fixed,pattern:false)
@@ -193,12 +189,10 @@ final class PanelCheck {
                 return b
             }
             let clean = audienceBytes()
-            app.command(guide)
+            outline.hide()
+            expect("Guide never appears in the audience raster",!outline.visible && audienceBytes() == clean)
             app.draw(CACurrentMediaTime())
-            expect("Menu disables guide and audience raster is identical",!outline.visible && audienceBytes() == clean)
-            app.command(guide)
-            app.draw(CACurrentMediaTime())
-            expect("Guide re-enabled, still no OBS surface",outline.visible && app.audience == nil)
+            expect("Guide has no off switch and returns, still no OBS surface",menu.item(withTag:116) == nil && outline.visible && app.audience == nil)
             let obs = NSMenuItem()
             obs.tag = 115
             app.command(obs)
@@ -246,7 +240,11 @@ final class PanelCheck {
             for _ in 0..<8 { app.keys.callback?(.plus) }
             try await Task.sleep(nanoseconds:450_000_000)
             availability("3×")
-            expect("plus disabled at 3×",abs(app.framing.zoomFactor-3)<1e-8 && !tiles[5].isEnabled && tiles[4].isEnabled)
+            func multiple() -> Bool {
+                let w = app.framing.crop.width*s.pixels.width/s.frame.width
+                return abs(w/240-(w/240).rounded())<1e-7
+            }
+            expect("plus disabled at the closest zoom, a multiple of 240 pixels",multiple() && app.framing.crop == app.framing.target && !tiles[5].isEnabled && tiles[4].isEnabled)
             let cap = app.framing.crop
             tiles[5].performClick(nil)
             app.keys.callback?(.plus)
@@ -258,10 +256,10 @@ final class PanelCheck {
             _ = try await read(app.preview)
             imageSuffix = ""
             tiles[4].performClick(nil)
-            try await Task.sleep(nanoseconds:430_000_000)
-            expect("minus re-enables plus",tiles[5].isEnabled && abs(app.framing.zoomFactor-sqrt(3.0))<1e-8)
+            try await Task.sleep(nanoseconds:800_000_000)
+            expect("minus re-enables plus",tiles[5].isEnabled && multiple() && app.framing.crop.width > cap.width)
             for _ in 0..<8 { app.keys.callback?(.minus) }
-            try await Task.sleep(nanoseconds:420_000_000)
+            try await Task.sleep(nanoseconds:800_000_000)
             availability("wide again")
             expect("wide returns to Fit without overshoot",abs(app.framing.zoomFactor-1)<1e-8 && !tiles[4].isEnabled)
             button.performClick(nil)

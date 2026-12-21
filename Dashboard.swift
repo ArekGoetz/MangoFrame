@@ -6,6 +6,9 @@ private func emberGray(_ value:CGFloat, _ alpha:CGFloat = 1) -> NSColor {
     NSColor(srgbRed:min(1,value+0.013),green:min(1,value+0.003),blue:max(0,value-0.012),alpha:alpha)
 }
 
+// Panel background: a very dark amber.
+let panelAmber = NSColor(srgbRed:0.158,green:0.108,blue:0.042,alpha:1)
+
 // Preserve AppKit's keyboard, mouse and accessible segment selection; paint the
 // selection with a quieter, independently animated thumb instead of the stock tint.
 final class SlidingChoice: NSSegmentedControl {
@@ -98,7 +101,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         pop.appearance = NSAppearance(named:.darkAqua)
         let v = NSView()
         v.wantsLayer = true
-        v.layer?.backgroundColor = emberGray(0.105).cgColor
+        v.layer?.backgroundColor = panelAmber.cgColor
         func label(_ text:String,_ size:CGFloat,_ weight:NSFont.Weight = .medium) -> NSTextField {
             let l = NSTextField(labelWithString:text)
             l.font = .systemFont(ofSize:size,weight:weight)
@@ -131,7 +134,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
                     (2,"Shape","16:9","2.22:1"),(11,"Resolution","HD","UHD"),
                     (1,"Zoom","Fixed","AI"),
                     (3,"Frame rate","30 fps","60 fps"),(5,"Preview size","Small","Large"),
-                    (6,"Crop guide","Hide","Show"),(8,"Typing","Ignore","Follow"),
+                    (6,"Camera","Off","On"),(8,"Typing","Ignore","Follow"),
                     (4,"Steps","3","6"),(10,"Display aspect","Preset","Match"),
                     (7,"External screen","Off","On")]
         for row in rows {
@@ -199,7 +202,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         primary[1].contentTintColor = a.recorder.recording ? emberGray(0.95) : .systemRed
         primary[1].isEnabled = !a.recorder.finishing && (a.recorder.recording || (a.live && !f.blank))
         primary[2].title = f.blank ? "Unblank":"Blank output"
-        let values = [f.auto,f.autoZoom,f.format == .cinema,a.fps == 60,f.fine,a.previewSize == .large,a.guideRequested,a.route.externalEnabled,a.typing,a.showPreview,f.format.isNative,a.resolution == .uhd]
+        let values = [f.auto,f.autoZoom,f.format == .cinema,a.fps == 60,f.fine,a.previewSize == .large,a.cameraWanted,a.route.externalEnabled,a.typing,a.showPreview,f.format.isNative,a.resolution == .uhd]
         var layoutChanged = false
         for (i,p) in pairs.enumerated() {
             let hidden = p.isHidden
@@ -225,6 +228,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
             case 10:
                 p.isHidden = a.matchDisplay == nil; rowLabels[i].isHidden = p.isHidden
                 p.isEnabled = a.matchDisplay != nil && !a.recorder.recording && !a.recorder.finishing
+            case 6: p.toolTip = "Shows your camera beside the frame, on this screen only."
             case 11:
                 p.isEnabled = !a.recorder.recording && !a.recorder.finishing
                 let hd = Resolution.hd.dimensions(f.format), uhd = Resolution.uhd.dimensions(f.format)
@@ -237,7 +241,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         primary[1].toolTip = "Save a silent MP4 in Movies. No audio is captured."
         let note = a.live ? (a.typing ? "Typing: "+a.caretState+" · ":"")+"Video only · MP4 in Movies. Stop sharing to change fps." :
             "Show preview for a private live view. Start sharing sends the crop to the selected output."
-        foot.stringValue = a.error ?? (a.clipNote.isEmpty ? note:a.clipNote)
+        foot.stringValue = a.error ?? a.cameraNote ?? (a.clipNote.isEmpty ? note:a.clipNote)
         foot.toolTip = foot.stringValue
     }
     static func containedFrame(_ crop:CGRect,height idealHeight:CGFloat = 726) -> CGRect {
@@ -260,7 +264,6 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         if let p = inside {
             (p.contentView as? NSScrollView)?.documentView = nil
             p.orderOut(nil); inside = nil
-            primary[3].isHidden = false
         }
         if pop.isShown { pop.performClose(nil) }
         owner?.menuOpen = false
@@ -280,14 +283,11 @@ final class Dashboard:NSObject, NSPopoverDelegate {
             p.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
             p.appearance = NSAppearance(named:.darkAqua)
             let scroll = NSScrollView(frame:CGRect(origin:.zero,size:frame.size))
-            scroll.drawsBackground = true; scroll.backgroundColor = emberGray(0.105)
+            scroll.drawsBackground = true; scroll.backgroundColor = panelAmber
             scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
             scroll.autohidesScrollers = true
             panel.view.setFrameSize(NSSize(width:controlsWidth,height:controlsHeight))
             scroll.documentView = panel.view
-            // Advanced native controls stay available in the system menu-bar menu.
-            // Opening them here would allow a native menu to leave the crop.
-            primary[3].isHidden = true
             p.contentView = scroll; inside = p
             scroll.contentView.scroll(to:CGPoint(x:0,y:max(0,controlsHeight-scroll.contentView.bounds.height)))
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -316,13 +316,12 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         case 1: dismiss(); if a.recorder.recording { a.toggleClipPause() } else { a.startClip() }
         case 2: a.performAction(.blank)
         case 3:
-            let anchor = pop.positioningRect
-            let fromFrame = a.guide.topPanel?.isVisible == true
-            pop.performClose(nil)
+            let fromFrame = inside != nil
+            dismiss()
             let m = NSMenu(title:"More")
             m.delegate = a
             a.menuNeedsUpdate(m)
-            if fromFrame, let row = a.guide.topRow { m.popUp(positioning:nil,at:NSPoint(x:anchor.minX,y:0),in:row) }
+            if fromFrame, let row = a.guide.topRow { m.popUp(positioning:nil,at:.zero,in:row) }
             else if let status = a.status.button { m.popUp(positioning:nil,at:.zero,in:status) }
         case 4: NSApp.terminate(nil)
         case 5: dismiss(); a.endClip()
@@ -352,7 +351,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
             if !a.isolated { UserDefaults.standard.set(on,forKey:"Fine") }
             a.updateStatus()
         case 5: execute(104,on ? PreviewSize.large.rawValue:PreviewSize.small.rawValue)
-        case 6: a.guideRequested = on; a.dirty = true
+        case 6: if on != a.cameraWanted { a.setCamera(on) }
         case 7: if a.route.externalEnabled != on { execute(117) }
         case 8: if on != a.typing { execute(105) }
         case 9: if on != a.showPreview { a.performAction(.preview) }

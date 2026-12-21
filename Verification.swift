@@ -76,7 +76,7 @@ final class Verification {
             let r = Framing(CGSize(width:2500,height:1500))
             let base = CGRect(x:200,y:200,width:950,height:950*9/16)
             let resized = r.cornerCrop(from:base,delta:CGPoint(x:80,y:-11))
-            check(resized.origin==base.origin && resized.width>base.width,"resize works without an exact diagonal")
+            check(abs(resized.midX-base.midX)<1e-9 && abs(resized.midY-base.midY)<1e-9 && resized.width>base.width,"resize works without an exact diagonal and keeps the centre")
             check(ClipWriter.sizeLabel(bytes:99_999_999)=="<0.1 GB" && ClipWriter.sizeLabel(bytes:100_000_000)=="0.1 GB","visible file size uses decimal tenths")
             check(abs(Framing.automaticZoomDuration/Framing.duration-5)<0.01,"AI zoom takes five times longer")
             for format in Format.allCases {
@@ -146,7 +146,7 @@ final class Verification {
             let pixelSource = CGSize(width:3840,height:2160)
             func snap(_ w:CGFloat) -> CGFloat { p.snappedCorner(CGRect(x:0,y:0,width:w,height:w*9/16),
                 base:CGRect(x:0,y:0,width:1900,height:1900*9/16),pixels:pixelSource).width }
-            check(snap(1911)==1904 && snap(1913)==1920 && snap(1912)==1920,"manual width rounds to the nearest multiple of 16")
+            check(snap(1895)==1872 && snap(1896)==1920 && snap(1911)==1920 && snap(1943)==1920 && snap(1945)==1968,"manual width rounds to the nearest multiple of 48")
             var aCrop = Framing(pixelSource)
             aCrop.setCrop(CGRect(x:600,y:300,width:1600,height:900))
             let center = CGPoint(x:aCrop.crop.midX,y:aCrop.crop.midY), oldZoom = aCrop.zoomFactor
@@ -198,9 +198,9 @@ final class Verification {
             }
         }
         group("Guide eligibility and pixel-aligned edges during pan and zoom") {
-            for mask in 0..<32 {
-                let show = CropGuide.eligible(requested:mask&1>0,blank:mask&2>0,mirror:mask&4>0,active:mask&8>0,excluded:mask&16>0)
-                check(show == (mask == 25),"outline gate")
+            for mask in 0..<16 {
+                let show = CropGuide.eligible(blank:mask&1>0,mirror:mask&2>0,active:mask&4>0,excluded:mask&8>0)
+                check(show == (mask == 12),"outline gate")
             }
             for format in Format.allCases {
                 for scale:CGFloat in [1,2] {
@@ -384,7 +384,7 @@ final class Verification {
             check(f.move(step,at:2,held:true) && f.decisions == n+1 && near(wide.width/f.target.width,end),"hold chooses a single endpoint")
             for i in 0...48 {
                 let u = Double(i)/48
-                f.advance(2+u*d)
+                f.advance(2+u*Framing.duration(step))
                 let progress = (1-cos(.pi*u))/2
                 check(near(f.zoomFactor,old*pow(end/old,progress)) && f.decisions == n+1,"one continuous held zoom")
             }
@@ -570,6 +570,7 @@ final class Verification {
                 let old = f.zoomFactor
                 f.move(step,at:time)
                 let end = wide.width/f.target.width
+                let d = Framing.duration(step)
                 f.advance(time+d/2)
                 check(close(f.zoomFactor,sqrt(old*end)) && inside(f.crop),"geometric midpoint")
                 f.advance(time+d)

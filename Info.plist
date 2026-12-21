@@ -6,10 +6,11 @@
 <key>CFBundleIdentifier</key><string>local.arekgoetz.MangoFrame</string>
 <key>CFBundleExecutable</key><string>MangoFrame</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.12</string>
-<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleShortVersionString</key><string>0.13</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSCameraUsageDescription</key><string>Show your camera beside the lecture frame on this screen.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Show the selected display crop on your lecture output.</string>
 </dict></plist>

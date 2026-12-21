@@ -22,44 +22,93 @@ struct OutputPlan {
 final class CropGuide {
     private(set) var window: NSPanel?
     private(set) var edge = CALayer()
-    // Disjoint rounded outer rings make the corner fade as continuous as the sides.
-    private(set) var rings = [CAShapeLayer]()
-    private var edgeLine = CAShapeLayer()
-    private var lastOutlineSize = CGSize.zero, lastOutlineScale: CGFloat = 0
+    // One small stretchable picture per colour. Resizing the frame moves layer edges
+    // instead of rebuilding paths, and the recording pulse runs outside the app.
     static let glow: CGFloat = 26
-    private func makeRings() {
-        for n in 0..<26 {
-            let band = CAShapeLayer()
-            band.fillRule = .evenOdd
-            let alpha = 0.58*pow(1-Double(n)/26,1.7)
-            band.fillColor = NSColor(srgbRed:1,green:0.69,blue:0.17,alpha:CGFloat(alpha)).cgColor
-            edge.addSublayer(band)
-            rings.append(band)
-        }
-        edgeLine.fillColor = NSColor.clear.cgColor
-        edgeLine.strokeColor = NSColor(srgbRed:1,green:0.69,blue:0.17,alpha:1).cgColor
-        edge.addSublayer(edgeLine)
+    private static let core: CGFloat = 8
+    enum Border { case normal, recording, paused }
+    private(set) var glowLayer = CALayer()
+    private(set) var pulseLayer = CALayer()
+    private var glowScale: CGFloat = 0
+    var border = Border.normal { didSet { if border != oldValue { paintBorder() } } }
+    static let amber = (1.0,0.69,0.17), yellow = (1.0,0.83,0.24), darkAmber = (0.86,0.50,0.07)
+
+    /// Opacity at a point of the small picture: solid line inside, soft fade outside.
+    static func glowAlpha(_ x:CGFloat,_ y:CGFloat,line:CGFloat) -> CGFloat {
+        let far = glow+core
+        let dx = max(glow-x,x-far,0), dy = max(glow-y,y-far,0), d = hypot(dx,dy)
+        if d > 0 { return d >= glow ? 0 : 0.58*pow(1-d/glow,1.7) }
+        return min(x-glow,far-x,y-glow,far-y) < line ? 1 : 0
     }
-    private func placeRings(_ size:CGSize, scale:CGFloat) {
-        guard size != lastOutlineSize || scale != lastOutlineScale else { return }
-        lastOutlineSize = size; lastOutlineScale = scale
-        let base = CGRect(origin:.zero,size:size)
-        let padded = base.insetBy(dx:-Self.glow,dy:-Self.glow)
-        let ringBase = base.offsetBy(dx:Self.glow,dy:Self.glow)
-        for (n,ring) in rings.enumerated() {
-            let d = CGFloat(n), outer = d+1
-            let path = CGMutablePath()
-            path.addRoundedRect(in:ringBase.insetBy(dx:-outer,dy:-outer),cornerWidth:outer,cornerHeight:outer)
-            if d == 0 { path.addRect(ringBase) }
-            else { path.addRoundedRect(in:ringBase.insetBy(dx:-d,dy:-d),cornerWidth:d,cornerHeight:d) }
-            ring.frame = padded
-            ring.contentsScale = scale
-            ring.path = path
+    static func glowImage(_ c:(Double,Double,Double),scale:CGFloat) -> CGImage? {
+        let n = Int(((2*glow+core)*scale).rounded())
+        guard n > 0, let ctx = CGContext(data:nil,width:n,height:n,bitsPerComponent:8,bytesPerRow:n*4,
+            space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),
+            let p = ctx.data?.assumingMemoryBound(to:UInt8.self) else { return nil }
+        for j in 0..<n { for i in 0..<n {
+            let a = Double(glowAlpha((CGFloat(i)+0.5)/scale,(CGFloat(j)+0.5)/scale,line:max(1,2/scale)))
+            let k = 4*(j*n+i)
+            p[k] = UInt8(c.0*a*255); p[k+1] = UInt8(c.1*a*255); p[k+2] = UInt8(c.2*a*255); p[k+3] = UInt8(a*255)
+        }}
+        return ctx.makeImage()
+    }
+    private func placeGlow(_ size:CGSize,scale:CGFloat) {
+        let padded = CGRect(origin:.zero,size:size).insetBy(dx:-Self.glow,dy:-Self.glow)
+        for l in [glowLayer,pulseLayer] {
+            if l.superlayer == nil {
+                let whole = 2*Self.glow+Self.core
+                l.contentsCenter = CGRect(x:(whole/2-1)/whole,y:(whole/2-1)/whole,width:2/whole,height:2/whole)
+                edge.addSublayer(l)
+            }
+            if l.frame != padded { l.frame = padded }
         }
-        edgeLine.frame = base
-        edgeLine.contentsScale = scale
-        edgeLine.lineWidth = max(1,2/scale)
-        edgeLine.path = CGPath(rect:base.insetBy(dx:edgeLine.lineWidth/2,dy:edgeLine.lineWidth/2),transform:nil)
+        if scale != glowScale { glowScale = scale; paintBorder() }
+        else if border == .recording && pulseLayer.animation(forKey:"pulse") == nil { paintBorder() }
+    }
+    private func paintBorder() {
+        guard glowScale > 0 else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for l in [glowLayer,pulseLayer] { l.contentsScale = glowScale; l.removeAllAnimations() }
+        glowLayer.contents = Self.glowImage(border == .recording ? Self.yellow : Self.amber,scale:glowScale)
+        pulseLayer.contents = Self.glowImage(Self.darkAmber,scale:glowScale)
+        glowLayer.opacity = 1
+        pulseLayer.opacity = 0
+        guard border == .recording, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for (l,from,to) in [(glowLayer,1.0,0.0),(pulseLayer,0.0,1.0)] {
+            let a = CABasicAnimation(keyPath:"opacity")
+            a.fromValue = from; a.toValue = to
+            a.duration = 1.6; a.autoreverses = true; a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
+            a.isRemovedOnCompletion = false
+            l.add(a,forKey:"pulse")
+        }
+    }
+    // The camera sits below the outline and its handles, and ignores the mouse.
+    private var cameraView: NSView?
+    private var cameraAspect: CGFloat = 16.0/9
+    private(set) var cameraPanel: NSPanel?
+    private var cameraChanged = false
+    func setCamera(_ view:NSView?,aspect:CGFloat = 16.0/9) {
+        if let old = cameraPanel { old.parent?.removeChildWindow(old); old.orderOut(nil); cameraPanel = nil }
+        cameraView = view; cameraAspect = aspect; cameraChanged = true
+    }
+    private func placeCamera(_ box:CGRect,screen:CGRect,isolated:Bool) {
+        guard let cameraView, let window else { return }
+        let r = CameraFeed.frame(crop:box.offsetBy(dx:screen.minX,dy:screen.minY),screen:screen,aspect:cameraAspect)
+        if cameraPanel == nil {
+            let p = overlayPanel("MangoFrame camera",view:cameraView,frame:r)
+            p.level = window.level
+            p.ignoresMouseEvents = true
+            window.addChildWindow(p,ordered:.below)
+            cameraPanel = p
+        }
+        if let p = cameraPanel, p.frame != r { p.setFrame(r,display:true) }
+        if let p = cameraPanel, !p.isVisible {
+            if p.parent == nil { window.addChildWindow(p,ordered:.below) }
+            present(p,isolated:isolated)
+            p.order(.below,relativeTo:window.windowNumber)
+        }
     }
     var visible: Bool { window?.isVisible == true }
     var padWindow:NSPanel?
@@ -96,10 +145,10 @@ final class CropGuide {
     private func attach(_ panel:NSPanel) {
         if let window, panel.parent !== window { window.addChildWindow(panel,ordered:.above) }
     }
-    static func gripSide(_ size:CGSize) -> CGFloat { min(64,size.width/3,size.height/3) }
+    static func gripSide(_ size:CGSize) -> CGFloat { min(48,size.width/4,size.height/4) }
     private func placeFrameControls(_ box:CGRect, screen:CGRect, isolated:Bool) {
         if let topRow {
-            let width:CGFloat = 108, height:CGFloat = 28
+            let width:CGFloat = 130, height:CGFloat = 28
             let x = screen.minX + min(max(0,box.minX+4), max(0,screen.width-width))
             let y = screen.minY + min(max(0,box.maxY-height+2), max(0,screen.height-height))
             let r = CGRect(x:x,y:y,width:width,height:height)
@@ -118,7 +167,7 @@ final class CropGuide {
             if let p = upperMovePanel { put(p,r,isolated:isolated) }
         }
         if let recordRow {
-            let w = min(recordActive ? 210 : 29,max(25,box.width-side*2-6))
+            let w = min(recordActive ? 214 : 35,max(25,box.width-side*2-6))
             let r = CGRect(x:screen.minX+box.maxX-side-w-4,y:screen.minY+box.minY+3,width:w,height:24)
             if recordPanel == nil { recordPanel = overlayPanel("MangoFrame recording controls",view:recordRow,frame:r) }
             if let p = recordPanel { put(p,r,isolated:isolated) }
@@ -172,6 +221,7 @@ final class CropGuide {
         upperMovePanel?.orderOut(nil)
         recordPanel?.orderOut(nil)
         sizePanel?.orderOut(nil)
+        cameraPanel?.orderOut(nil)
         screenCrop = nil
         gripPanel?.orderOut(nil)
         if padWindow?.isVisible == true { buttons.forEach { $0.cancelPress() }; padWindow?.orderOut(nil) }
@@ -201,8 +251,8 @@ final class CropGuide {
         }
     }
 
-    static func eligible(requested:Bool, blank:Bool, mirror:Bool, active:Bool, excluded:Bool) -> Bool {
-        requested && !blank && !mirror && active && excluded
+    static func eligible(blank:Bool, mirror:Bool, active:Bool, excluded:Bool) -> Bool {
+        !blank && !mirror && active && excluded
     }
     static func localRect(_ crop:CGRect, screen:CGSize, pixels:CGSize) -> CGRect {
         let sx = pixels.width/screen.width, sy = pixels.height/screen.height
@@ -230,7 +280,6 @@ final class CropGuide {
             v.wantsLayer = true
             v.layer?.backgroundColor = NSColor.clear.cgColor
             edge.backgroundColor = NSColor.clear.cgColor
-            makeRings()
             v.layer?.addSublayer(edge)
             w.contentView = v
             window = w
@@ -244,13 +293,15 @@ final class CropGuide {
         edge.contentsScale = scale
         edge.frame = CGRect(origin:CGPoint(x:Self.glow,y:Self.glow),size:box.size)
         screenCrop = box.offsetBy(dx:rect.minX,dy:rect.minY)
-        placeRings(box.size,scale:scale)
+        placeGlow(box.size,scale:scale)
         CATransaction.commit()
         if !w.isVisible { present(w,isolated:isolated) }
-        guard layoutNeeded || recordActive != laidOutRecording else { return }
+        guard layoutNeeded || cameraChanged || recordActive != laidOutRecording else { return }
+        cameraChanged = false
         laidOutRecording = recordActive
         arrange(box,screen:rect,isolated:isolated)
         placeFrameControls(box,screen:rect,isolated:isolated)
+        placeCamera(box,screen:rect,isolated:isolated)
     }
 }
 

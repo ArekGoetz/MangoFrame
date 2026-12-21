@@ -49,7 +49,7 @@ extension App {
         let base = CGRect(x:180,y:150,width:600,height:600/ratio)
         framing.setCrop(base)
         draw(CACurrentMediaTime())
-        expect(guide.movePanel?.frame.width == 64 && guide.gripPanel?.frame.width == 64,"64-point grips inside roomy crop")
+        expect(guide.movePanel?.frame.width == 48 && guide.gripPanel?.frame.width == 48,"48-point grips inside roomy crop")
         expect(guide.topPanel?.parent === guide.window && guide.movePanel?.parent === guide.window &&
             guide.recordPanel?.parent === guide.window && guide.gripPanel?.parent === guide.window,"outline and controls move as one window group")
         let oldMenu = guide.topPanel?.frame
@@ -75,8 +75,10 @@ extension App {
         guide.grip?.onEnd?(false)
         expect(framing.crop == committed && manualDraft == nil,"cancelled resize doesn't alter output")
         Task { @MainActor in
+            self.checkInterface(expect)
             do { try await self.checkRecordingSafety(expect) }
             catch { expect(false,"recording safety: "+error.localizedDescription) }
+            await self.printPictures()
             print("FRAME RESULT \(bad) failures")
             fflush(stdout)
             NSApp.terminate(nil)
