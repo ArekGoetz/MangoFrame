@@ -1,10 +1,17 @@
 # MangoFrame
 
-A native, local macOS lecture framing and video recording prototype. Built with Swift, AppKit, Metal, ScreenCaptureKit and AVFoundation. No network code or third-party dependencies. Requires macOS 14+, Metal and Apple command line tools to rebuild. The packaged binary is for Apple silicon.
+A native, local macOS lecture framing and video recording prototype. Built with Swift, AppKit, Metal, ScreenCaptureKit and AVFoundation. No network code or third-party dependencies. Requires macOS 14+, Metal and Apple command line tools to rebuild. The packaged app is for Apple silicon.
+
+## Install
+
+1. Download `MangoFrame.dmg` from the [latest release](https://github.com/ArekGoetz/MangoFrame/releases/latest), open it, and drag MangoFrame to Applications.
+2. Open MangoFrame. macOS says it cannot check the app, because it is not notarized by Apple. Click Done.
+3. In System Settings → Privacy & Security, scroll down and click Open Anyway.
+4. Start sharing, and allow Screen & System Audio Recording when asked. After an update macOS may need this again. If sharing is refused although the switch is on, remove MangoFrame from that list, then add it again.
 
 ## Present
 
-1. Quit previous lecture-framing apps. Double-click MangoFrame.app. Its dark menu-bar panel opens with a synthetic test pattern, not your desktop. Click the menu-bar status to reopen. More → Source lets you inspect the source. Verify the displayed source and destination before sharing. Projector defaults on, uses extended displays only, and remembers your switch. With one screen you get just the preview; More → Output can also enable a separate clean OBS window.
+1. Quit previous lecture-framing apps. Double-click MangoFrame.app. The amber frame appears; nothing is captured yet. Click MangoFrame ▾ at the frame's top left for the controls, or ✕ beside it to quit. The menu-bar item shows the status and offers Quit. More → Source lets you inspect the source. Verify the displayed source and destination before sharing. Projector defaults on, uses extended displays only, and remembers your switch. With one screen you get just the preview; More → Output can also enable a separate clean OBS window.
 2. Set 30 (default) or 60 fps before sharing. Click Start sharing, authorize Screen & System Audio Recording if needed and reopen if macOS asks. More contains direct Settings links. LIVE means a complete frame arrived. Everything on the selected display, including your notifications, is eligible. The app excludes its own windows from the stream or refuses to start. Try on nonsensitive material first. External whole-desktop recorders have different filters; point OBS to Lecture Output instead.
 3. For caret tracking, enable Typing → Follow while Live and grant optional Accessibility access. In unsupported editors, use the pointer. The app uses caret position and insertion-index changes, not typed characters. It ignores secure fields. Navigation may occasionally resemble typing.
 4. Click Record video separately while Live. Silent MP4 saves in Movies (HD 1920×1080 or exact 2.20:1 at 1914×870). Shape is locked while recording. Stop recording before opening private materials. Stop sharing also finalizes the file. The recorder renders the full clean crop, fitting it to the movie dimensions even when the projector is pixel-locked. No mic, system audio, or virtual camera. Frame rates are targets; on overload, frames can drop while timing follows the clock.
@@ -12,9 +19,9 @@ A native, local macOS lecture framing and video recording prototype. Built with 
 
 ## Guide and steering
 
-The preview is 240 or 480 points wide, reduced for very small displays. Six keys span the bottom. A second group sits inside the lower edge of the live crop. The guide uses four narrow gradient strips with contrasting hairlines. Everything except the separate control strip is click-through. The guide can be hidden independently.
+The preview is 240 or 480 points wide, reduced for very small displays. Six keys span the bottom. A second group sits inside the lower edge of the live crop. The guide uses four narrow gradient strips with contrasting hairlines. Everything except the separate control strip is click-through.
 
-Taps pan a third of available travel or a sixth in Fine mode. The last step clips to the edge. There are three zoom positions (Fit, √3, 3×) or six geometric stops. A 450 ms press released inside an arrow cuts to that edge. A long ± release eases directly to Fit or 3×. Dragging out cancels. Manual steering enters Hold until Auto is re-enabled.
+Taps pan a third of available travel or a sixth in Fine mode. The last step clips to the edge. There are three zoom positions (Fit, about √3, about 3×) or six geometric stops, each at the nearest multiple of 240 source pixels wide. A 450 ms press released inside an arrow cuts to that edge. A long ± release eases directly to Fit or 3×. Dragging out cancels. Manual steering enters Hold until Auto is re-enabled.
 
 Auto evaluates at most once per second, separate from gesture tracking, optional caret polling and display refresh. Rules nominate a legal pan/zoom target from 12 move classes. A small local linear classifier compares the proposed class against Hold; repeated contrary adjustments within four seconds weaken that move for similar cues. Only bounded weights are saved. More → Forget manual corrections resets them. No screenshots, document names, keystrokes or text are saved by this feedback mechanism. A coarse brightness grid is compared in memory only. A sustained typing burst can reach 3×; circles or a stationary point take priority over incidental transit. A dialog and its same-app owner are framed together if they fit; broad changes and idle time can restore context. Window matching is a geometry heuristic, not semantic recognition.
 
@@ -43,3 +50,11 @@ Project map: main.swift coordinates the display and frame loop, Dashboard.swift 
 - The red Record button, Pause/Resume and Stop, elapsed time excluding pauses, and measured file bytes (decimal GB, in tenths) are down beside the resize grip. The completed file is reported only after the writer finishes.
 - Dotted move grips at both corners follow the outline during a drag. The amber resize arrow responds live and keeps the opposite corner anchored. The outer glow wraps the corners; the source-pixel readout appears on startup and for five seconds after resizing.
 - AI zoom takes about 1.8 seconds; manual remains immediate or 0.36 seconds for step glides. An exact match between source and recording raster starts at half the width and height. External screen is shown only when an extended destination is available and does not start capture by itself.
+
+## 0.13
+- The lower-right grip resizes around the frame's center. When the frame meets a screen edge it keeps growing on the other side. On release the width snaps to a multiple of 48 source pixels; dragging to the limit gives Fit.
+- Preview-pad and shortcut zoom ends on a multiple of 240 source pixels. Zooming out takes 0.65 s, and moves run at the display's refresh rate instead of 30 fps.
+- Camera (in the controls) shows the largest picture the default camera offers, at the height of the frame and attached to its right edge. It is a view on this screen only and is not in the output or the recording.
+- While recording, the border slowly pulses from yellow to darker amber. It is steady when paused or with Reduce Motion.
+- The crop guide is always shown. The preview is small and starts hidden.
+- An interrupted recording is recovered at the next launch; the last several seconds may be missing. The display stays awake while sharing.

@@ -100,6 +100,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         pop.animates = false
         pop.appearance = NSAppearance(named:.darkAqua)
         let v = NSView()
+        v.appearance = NSAppearance(named:.darkAqua)
         v.wantsLayer = true
         v.layer?.backgroundColor = panelAmber.cgColor
         func label(_ text:String,_ size:CGFloat,_ weight:NSFont.Weight = .medium) -> NSTextField {
@@ -190,7 +191,7 @@ final class Dashboard:NSObject, NSPopoverDelegate {
         guard let a = owner else { return }
         let f = a.framing!
         let z = f.oneToOne ? "1:1" : String(format:"%.2f×",f.zoomFactor)
-        heading.stringValue = "MangoFrame   ·   "+(a.live ? (a.previewOnlySession ? "Preview" : "Live") : a.stream != nil ? "Starting" : "Ready")+"   "+z
+        heading.stringValue = "MangoFrame   ·   "+(a.live ? (a.previewOnlySession ? "Preview" : "Live") : a.stream != nil ? "Starting" : "Not sharing")+"   "+z
         let raster = a.resolution.dimensions(f.format)
         detail.stringValue = "\(a.resolution.label)  \(raster.width) × \(raster.height)   ·   "+(a.source?.localizedName ?? "Choose source")
         detail.toolTip = a.source.map { $0.localizedName+" · macOS mode "+$0.rasterLabel }

@@ -1,11 +1,17 @@
-# MangoFrame 0.12
+**To install:** open `MangoFrame.dmg` and drag MangoFrame to Applications. The first time you open it, click Done, then go to System Settings → Privacy & Security and click Open Anyway. For Apple silicon Macs with macOS 14 or newer.
 
-- Changing shape preserves the crop center and relative zoom, except where screen bounds require a clamp. HD and UHD change the output raster only.
-- The live output retains its old crop during manual movement or resizing. On resize release, width snaps to the nearest valid multiple of 16 source pixels, with a short guide-only animation.
-- AI pointer framing waits for a sustained target over a real window and uses the shortest bounded pan into the crop's central two-thirds, without pointer-driven zoom. Empty space does not trigger a pan.
-- Corner grips light up on approach. The resize arrow grows without changing its drag anchor.
-- A compact External Screen switch sits at the bottom of the menu, defaults to On, and is dimmed without an eligible extended display. Display changes are event-driven.
+### New
+- Camera: show your camera beside the frame, at the frame's height. For now it is on your screen only, not in the output or the recording.
+- The frame resizes around its center, and snaps to 48-pixel steps.
+- Smoother, slower zoom-out. Zoom from the preview lands on 240-pixel steps.
+- The border pulses gently while recording.
+- Clearer menu-bar wording, a menu with only Quit, and an ✕ beside the MangoFrame label.
+- Smaller, rounder corner handles and a dark amber control panel.
 
-Build: run ./build.sh on macOS 14 or newer with Xcode command-line tools. For a personal install, use the same Apple Development identity, bundle ID, and install path as the previous release. An ad hoc build should not be used to replace an already-approved personal install. No notarization or public distribution is implied.
+### More reliable
+- A recording interrupted by a crash is recovered the next time you open the app.
+- The display stays awake while you share.
+- Recording a still slide takes much less work.
 
-Checks: ./test.sh, ./check-panel.sh, and the app's --isolated --frame-check mode. A real two-display hot-plug and live pointer interaction still need a hardware check.
+### Not yet tested
+Checks are synthetic. A real camera, a real projector and live sharing still need a trial before a lecture.

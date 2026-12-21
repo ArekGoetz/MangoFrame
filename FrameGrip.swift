@@ -40,7 +40,7 @@ enum CornerStyle {
         case .bottomRight: (c,a,b) = (CGPoint(x:x,y:1),CGPoint(x:1,y:1),CGPoint(x:x,y:y))
         }
         func mix(_ p:CGPoint,_ q:CGPoint,_ t:CGFloat) -> CGPoint { CGPoint(x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t) }
-        let bow = mix(c,mix(a,b,0.5),1.42), r = min(bounds.width,bounds.height)*0.085
+        let bow = mix(c,mix(a,b,0.5),1.2), r = min(bounds.width,bounds.height)*0.085
         let p = CGMutablePath()
         p.move(to:c)
         p.addArc(tangent1End:a,tangent2End:bow,radius:r)
@@ -50,7 +50,7 @@ enum CornerStyle {
         return NSBezierPath(cgPath:p)
     }
     static func fill(active:Bool) -> NSColor {
-        active ? NSColor(srgbRed:0.36,green:0.21,blue:0.04,alpha:0.92) : NSColor(srgbRed:0.20,green:0.115,blue:0.02,alpha:0.82)
+        active ? NSColor(srgbRed:0.36,green:0.21,blue:0.04,alpha:0.92) : NSColor(srgbRed:0.20,green:0.115,blue:0.02,alpha:0.86)
     }
 }
 final class FrameGrip: HoverGrip {
