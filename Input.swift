@@ -16,6 +16,11 @@ extension NSScreen {
         }
         return frame.size
     }
+    /// All the pixels macOS draws in this mode: twice as many across on a Retina screen. This is what is captured.
+    var retinaPixels: CGSize {
+        guard let mode = CGDisplayCopyDisplayMode(displayID), mode.pixelWidth > mode.width, mode.pixelHeight > mode.height else { return pixels }
+        return CGSize(width:mode.pixelWidth,height:mode.pixelHeight)
+    }
     var rasterLabel: String { "\(Int(pixels.width)) × \(Int(pixels.height))" }
     var quartzFrame: CGRect { CGDisplayBounds(displayID) }
     var screenLabel: String { "\(localizedName)  ·  \(Int(pixels.width)) × \(Int(pixels.height))  [\(displayID)]" }
@@ -42,20 +47,31 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     private let queue = DispatchQueue(label:"lecture.capture",qos:.userInteractive)
     var errorHandler: ((String)->Void)?
+    /// What the Mac plays, without MangoFrame's own sound: mono at 48 kHz, with the host time of its first sample.
+    var soundHandler: (([Float],Double)->Void)?
+    private let soundQueue = DispatchQueue(label:"lecture.sound",qos:.userInitiated)
     func take() -> Frame? {
         lock.lock(); defer { lock.unlock() }
         let f = pending
         pending = nil
         return f
     }
+    private var config: SCStreamConfiguration?, paced = 0
+    /// More or fewer pictures a second from now on.
+    func pace(_ fps:Int) {
+        guard let stream, let config, paced != 0, fps != paced else { return }
+        paced = fps; config.minimumFrameInterval = CMTime(value:1,timescale:Int32(fps))
+        stream.updateConfiguration(config) { _ in }
+    }
     @MainActor func begin(id: CGDirectDisplayID, identity: String, size: CGSize, fps: Int32) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
         guard !cancelled else { return }
-        guard NSScreen.screens.contains(where: { $0.identity == identity && $0.displayID == id && $0.pixels == size }),
+        guard NSScreen.screens.contains(where: { $0.identity == identity && $0.displayID == id && $0.retinaPixels == size }),
               let display = content.displays.first(where:{ $0.displayID == id }),
               CGDisplayIsInMirrorSet(id) == 0 else { throw Failure("Source changed or mirrored. Check Displays.") }
         let filter = try Self.filter(display,content)
         let config = SCStreamConfiguration()
+        self.config = config; paced = Int(fps)
         config.width = Int(size.width)
         config.height = Int(size.height)
         config.captureResolution = .best
@@ -63,12 +79,27 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.minimumFrameInterval = CMTime(value:1,timescale:fps)
         // The renderer, the pending slot and the GPU can each hold a frame.
         config.queueDepth = 5
-        config.showsCursor = true
-        config.capturesAudio = false
-        let s = SCStream(filter:filter,configuration:config,delegate:self)
-        try s.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)
-        stream = s
-        try await s.startCapture()
+        // The output draws an ordinary arrow itself, so the pointers for moving and resizing are never recorded.
+        config.showsCursor = false
+        config.capturesAudio = soundHandler != nil
+        config.sampleRate = 48_000; config.channelCount = 2; config.excludesCurrentProcessAudio = true
+        func open() async throws -> SCStream {
+            let s = SCStream(filter:filter,configuration:config,delegate:self)
+            try s.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)
+            if config.capturesAudio { try s.addStreamOutput(self,type:.audio,sampleHandlerQueue:soundQueue) }
+            stream = s
+            try await s.startCapture()
+            return s
+        }
+        let s: SCStream
+        do { s = try await open() }
+        catch {
+            // The picture must not depend on the sound.
+            guard config.capturesAudio, (error as? SCStreamError)?.code != .userDeclined, !cancelled else { throw error }
+            NSLog("Capture with sound: %@",error.localizedDescription)
+            config.capturesAudio = false
+            s = try await open()
+        }
         if cancelled { try? await s.stopCapture() } else { filteredSource = id }
     }
     func stop() {
@@ -79,10 +110,30 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         stream = nil
         old?.stopCapture(completionHandler:{ _ in })
     }
+    private func hear(_ b:CMSampleBuffer) {
+        guard let soundHandler, b.isValid, let kind = b.formatDescription?.audioStreamBasicDescription,
+              kind.mFormatID == kAudioFormatLinearPCM, kind.mFormatFlags & kAudioFormatFlagIsFloat != 0, kind.mBitsPerChannel == 32 else { return }
+        let apart = kind.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0, n = b.numSamples, channels = max(1,Int(kind.mChannelsPerFrame))
+        guard n > 0 else { return }
+        var out = [Float](repeating:0,count:n)
+        try? b.withAudioBufferList { list,_ in
+            let k = 1/Float(channels)
+            if apart {
+                for c in list {
+                    guard let p = c.mData?.assumingMemoryBound(to:Float.self) else { continue }
+                    for i in 0..<min(n,Int(c.mDataByteSize)/4) { out[i] += p[i]*k }
+                }
+            } else if let c = list.first, let p = c.mData?.assumingMemoryBound(to:Float.self) {
+                for i in 0..<min(n,Int(c.mDataByteSize)/4/channels) { for j in 0..<channels { out[i] += p[i*channels+j]*k } }
+            }
+        }
+        soundHandler(out,b.presentationTimeStamp.seconds)
+    }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in self?.errorHandler?(error.localizedDescription) }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio { hear(sampleBuffer); return }
         guard type == .screen, sampleBuffer.isValid,
               let data = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
               let status = data.first?[.status] as? Int,
@@ -107,6 +158,21 @@ struct Failure: LocalizedError {
 
 // No key events or editor text. The frontmost process is queried only when explicitly enabled.
 enum CaretReader {
+    /// Whether the focused element is a text that can be edited, or nil when it cannot be told.
+    static func editing(pid: pid_t) -> Bool? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app,0.1)
+        var item: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app,kAXFocusedUIElementAttribute as CFString,&item) == .success, let item,
+              CFGetTypeID(item) == AXUIElementGetTypeID() else { return nil }
+        let e = item as! AXUIElement
+        AXUIElementSetMessagingTimeout(e,0.1)
+        var role: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e,kAXRoleAttribute as CFString,&role) == .success, let name = role as? String else { return nil }
+        guard [kAXTextAreaRole,kAXTextFieldRole,kAXComboBoxRole].contains(name) else { return false }
+        var can = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(e,kAXValueAttribute as CFString,&can) != .success || can.boolValue
+    }
     static func read(pid: pid_t, display: CGRect, size: CGSize, trusted: Bool) -> Caret? {
         guard trusted, pid != getpid() else { return nil }
         let app = AXUIElementCreateApplication(pid)

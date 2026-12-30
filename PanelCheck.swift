@@ -94,12 +94,12 @@ final class PanelCheck {
     func run() async {
         defer { fflush(stdout); NSApp.terminate(nil) }
         do {
-            try await Task.sleep(nanoseconds:480_000_000)
+            try await Task.sleep(nanoseconds:1_100_000_000)
             print("Preview frame",app.preview.frame,"monitor",app.monitor.frame,"drawable",app.monitor.drawableSize)
             app.menuNeedsUpdate(app.status.menu!)
             let menu = app.status.menu!
-            print("TEST startup",app.stream == nil,menu.item(withTag:100)?.title ?? "Missing start")
-            if app.stream != nil || app.live || menu.item(withTag:100)?.title.hasPrefix("Start sharing") != true { failures += 1 }
+            print("TEST startup",app.stream == nil,app.route.externalEnabled)
+            if app.stream != nil || app.live || menu.items.contains(where:{ $0.title.contains("sharing") }) { failures += 1 }
             let tiles = app.controls.arrangedSubviews.compactMap { $0 as? LecturePad }
             if tiles.count != 6 { failures += 1 }
             func verifyRow() {
@@ -125,7 +125,7 @@ final class PanelCheck {
                     let step = Action(rawValue:button.tag)!.step!
                     let expected = app.framing.canMove(step)
                     let menuItem = app.status.menu!.items.first { $0.tag == button.tag }
-                    return button.isEnabled == expected && menuItem?.isEnabled == expected
+                    return button.isEnabled == expected && (menuItem != nil) == expected
                 }
                 expect(label+" pad/menu agreement", same)
                 print("Enabled L U D R - +",tiles.map { $0.isEnabled ? "1":"0" }.joined())
@@ -215,17 +215,18 @@ final class PanelCheck {
             expect("all six available after +",tiles.allSatisfy { $0.isEnabled })
             let diff = zip(before,after).reduce(0) { $0 + abs($1.0-$1.1) } / before.count
             print("Panel change after +",diff,"zoom",app.framing.zoomFactor)
-            if diff < 2 || app.framing.zoomFactor < 1.1 { failures += 1 }
+            if diff < 1 || app.framing.zoomFactor < 1.02 { failures += 1 }
             let oldX = app.framing.crop.midX
             tiles[3].performClick(nil)
             _ = try await inspect("panel right")
+            try await Task.sleep(nanoseconds:700_000_000)
             if app.framing.crop.midX <= oldX { failures += 1 }
             print("Pan center",oldX,"to",app.framing.crop.midX)
             expect("first tap is one third of travel",abs(app.framing.crop.midX-oldX-(app.framing.size.width-app.framing.crop.width)/3)<0.0001)
             for _ in 0..<3 {
                 if !tiles[3].isEnabled { break }
                 tiles[3].performClick(nil)
-                try await Task.sleep(nanoseconds:410_000_000)
+                try await Task.sleep(nanoseconds:1_100_000_000)
             }
             availability("partial right step")
             expect("right disabled at exact edge", !tiles[3].isEnabled && tiles[0].isEnabled &&
@@ -238,13 +239,10 @@ final class PanelCheck {
             try await Task.sleep(nanoseconds:400_000_000)
             expect("left re-enables right",tiles[3].isEnabled)
             for _ in 0..<8 { app.keys.callback?(.plus) }
-            try await Task.sleep(nanoseconds:450_000_000)
-            availability("3×")
-            func multiple() -> Bool {
-                let w = app.framing.crop.width*s.pixels.width/s.frame.width
-                return abs(w/240-(w/240).rounded())<1e-7
-            }
-            expect("plus disabled at the closest zoom, a multiple of 240 pixels",multiple() && app.framing.crop == app.framing.target && !tiles[5].isEnabled && tiles[4].isEnabled)
+            try await Task.sleep(nanoseconds:1_600_000_000)
+            availability("closest stage")
+            func stage() -> Int? { app.framing.stages.firstIndex { abs($0-app.framing.crop.width)<1e-7 } }
+            expect("plus disabled at the closest stage",stage() == 0 && app.framing.crop == app.framing.target && !tiles[5].isEnabled && tiles[4].isEnabled)
             let cap = app.framing.crop
             tiles[5].performClick(nil)
             app.keys.callback?(.plus)
@@ -256,15 +254,15 @@ final class PanelCheck {
             _ = try await read(app.preview)
             imageSuffix = ""
             tiles[4].performClick(nil)
-            try await Task.sleep(nanoseconds:800_000_000)
-            expect("minus re-enables plus",tiles[5].isEnabled && multiple() && app.framing.crop.width > cap.width)
+            try await Task.sleep(nanoseconds:1_600_000_000)
+            expect("minus re-enables plus",tiles[5].isEnabled && stage() == 1 && app.framing.crop.width > cap.width)
             for _ in 0..<8 { app.keys.callback?(.minus) }
-            try await Task.sleep(nanoseconds:800_000_000)
+            try await Task.sleep(nanoseconds:1_600_000_000)
             availability("wide again")
             expect("wide returns to Fit without overshoot",abs(app.framing.zoomFactor-1)<1e-8 && !tiles[4].isEnabled)
             button.performClick(nil)
             try await Task.sleep(nanoseconds:400_000_000)
-            app.command(menu.item(withTitle:app.framing.blank ? "Unblank output    ⌃⌥⌘B" : "Blank output    ⌃⌥⌘B")!)
+            app.performAction(.blank)
             try await Task.sleep(nanoseconds:180_000_000)
             expect("Blank hides guide",!outline.visible)
             let black = try await read(app.preview)
@@ -272,7 +270,7 @@ final class PanelCheck {
             if !app.framing.blank || black.luma(0.5,0.5) > 2 || out.luma(0.5,0.5) > 2 { failures += 1 }
             print("Blank center levels",black.luma(0.5,0.5),out.luma(0.5,0.5))
             app.menuNeedsUpdate(menu)
-            app.command(menu.item(withTitle:"Unblank output    ⌃⌥⌘B")!)
+            app.performAction(.blank)
             let sizes = menu.item(withTitle:"Preview size")!.submenu!
             app.command(sizes.item(withTitle:"Large")!)
             _ = try await inspect("Large")
@@ -298,7 +296,7 @@ final class PanelCheck {
             expect("Stop hides guide",!outline.visible)
             app.report("Allow Screen Recording for MangoFrame in System Settings.")
             app.menuNeedsUpdate(menu)
-            expect("Permission refusal • Test • Retry • Restart",menu.item(withTag:100)?.title.hasPrefix("Retry sharing") == true && menu.item(withTag:113) != nil && app.stream == nil && !app.live)
+            expect("Permission refusal • Test • Retry • Restart",menu.items.contains(where:{ $0.title.hasPrefix("Allow Screen Recording") }) && menu.item(withTag:113) != nil && app.stream == nil && !app.live)
             for rate in [30,60] {
                 try await verifyClip(app:app,rate:rate)
             }

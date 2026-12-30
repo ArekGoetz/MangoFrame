@@ -1,4 +1,10 @@
-/build/
-/build-*/
 .DS_Store
-*.zip
+build/
+build-history/
+release/
+videos/
+ipad-build/
+Claude outputs/
+MangoFrame.app
+*.whl
+tools/ffmpeg

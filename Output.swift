@@ -23,15 +23,46 @@ final class CropGuide {
     private(set) var window: NSPanel?
     private(set) var edge = CALayer()
     // One small stretchable picture per colour. Resizing the frame moves layer edges
-    // instead of rebuilding paths, and the recording pulse runs outside the app.
+    // instead of rebuilding paths, and the flashing during a recording runs outside the app.
     static let glow: CGFloat = 26
     private static let core: CGFloat = 8
     enum Border { case normal, recording, paused }
     private(set) var glowLayer = CALayer()
-    private(set) var pulseLayer = CALayer()
+    /// The recording so far, as a share of the longest video: a red bar just above the lower line, from the left corner.
+    /// What is left of it, up to the right corner, flashes green while the recording runs, and is still while it is paused.
+    let progressLayer = CALayer(), restLayer = CALayer()
+    static let barHeight: CGFloat = 2
+    var progress: Double? { didSet { if progress != oldValue { placeProgress() } } }
+    private func placeProgress() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let progress, edge.bounds.height > 0 else { for l in [progressLayer,restLayer] { l.isHidden = true }; return }
+        if progressLayer.superlayer == nil {
+            progressLayer.backgroundColor = CGColor(srgbRed:1,green:0.13,blue:0.10,alpha:1)
+            restLayer.backgroundColor = CGColor(srgbRed:0.16,green:0.92,blue:0.34,alpha:1)
+            for l in [progressLayer,restLayer] { l.zPosition = 5; edge.addSublayer(l) }
+        }
+        let line = Self.line(glowScale), whole = edge.bounds.width-2*line, red = whole*CGFloat(min(1,max(0,progress)))
+        progressLayer.isHidden = false; restLayer.isHidden = false
+        progressLayer.frame = CGRect(x:line,y:line,width:red,height:Self.barHeight)
+        restLayer.frame = CGRect(x:line+red,y:line,width:whole-red,height:Self.barHeight)
+        let flash = border == .recording && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        restLayer.opacity = border == .recording ? 1 : 0.35
+        if !flash { restLayer.removeAnimation(forKey:"flash") }
+        else if restLayer.animation(forKey:"flash") == nil {
+            let a = CABasicAnimation(keyPath:"opacity")
+            a.fromValue = 1; a.toValue = 0.2; a.duration = App.fastPulse/2; a.autoreverses = true; a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut); a.isRemovedOnCompletion = false
+            restLayer.add(a,forKey:"flash")
+        }
+    }
+    /// How thick the sharp line of the frame is.
+    static func line(_ scale:CGFloat) -> CGFloat { max(1,2/max(1,scale)) }
     private var glowScale: CGFloat = 0
-    var border = Border.normal { didSet { if border != oldValue { paintBorder() } } }
-    static let amber = (1.0,0.69,0.17), yellow = (1.0,0.83,0.24), darkAmber = (0.86,0.50,0.07)
+    var border = Border.normal { didSet { if border != oldValue { placeProgress() } } }
+    static var amber = (1.0,0.69,0.17)
+    /// In another colour.
+    func repaint() { paintBorder() }
 
     /// Opacity at a point of the small picture: solid line inside, soft fade outside.
     static func glowAlpha(_ x:CGFloat,_ y:CGFloat,line:CGFloat) -> CGFloat {
@@ -46,7 +77,7 @@ final class CropGuide {
             space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),
             let p = ctx.data?.assumingMemoryBound(to:UInt8.self) else { return nil }
         for j in 0..<n { for i in 0..<n {
-            let a = Double(glowAlpha((CGFloat(i)+0.5)/scale,(CGFloat(j)+0.5)/scale,line:max(1,2/scale)))
+            let a = Double(glowAlpha((CGFloat(i)+0.5)/scale,(CGFloat(j)+0.5)/scale,line:line(scale)))
             let k = 4*(j*n+i)
             p[k] = UInt8(c.0*a*255); p[k+1] = UInt8(c.1*a*255); p[k+2] = UInt8(c.2*a*255); p[k+3] = UInt8(a*255)
         }}
@@ -54,7 +85,7 @@ final class CropGuide {
     }
     private func placeGlow(_ size:CGSize,scale:CGFloat) {
         let padded = CGRect(origin:.zero,size:size).insetBy(dx:-Self.glow,dy:-Self.glow)
-        for l in [glowLayer,pulseLayer] {
+        for l in [glowLayer] {
             if l.superlayer == nil {
                 let whole = 2*Self.glow+Self.core
                 l.contentsCenter = CGRect(x:(whole/2-1)/whole,y:(whole/2-1)/whole,width:2/whole,height:2/whole)
@@ -63,52 +94,73 @@ final class CropGuide {
             if l.frame != padded { l.frame = padded }
         }
         if scale != glowScale { glowScale = scale; paintBorder() }
-        else if border == .recording && pulseLayer.animation(forKey:"pulse") == nil { paintBorder() }
     }
     private func paintBorder() {
         guard glowScale > 0 else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        for l in [glowLayer,pulseLayer] { l.contentsScale = glowScale; l.removeAllAnimations() }
-        glowLayer.contents = Self.glowImage(border == .recording ? Self.yellow : Self.amber,scale:glowScale)
-        pulseLayer.contents = Self.glowImage(Self.darkAmber,scale:glowScale)
+        glowLayer.contentsScale = glowScale
+        glowLayer.contents = Self.glowImage(Self.amber,scale:glowScale)
         glowLayer.opacity = 1
-        pulseLayer.opacity = 0
-        guard border == .recording, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        for (l,from,to) in [(glowLayer,1.0,0.0),(pulseLayer,0.0,1.0)] {
-            let a = CABasicAnimation(keyPath:"opacity")
-            a.fromValue = from; a.toValue = to
-            a.duration = 1.6; a.autoreverses = true; a.repeatCount = .infinity
-            a.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
-            a.isRemovedOnCompletion = false
-            l.add(a,forKey:"pulse")
-        }
     }
     // The camera sits below the outline and its handles, and ignores the mouse.
     private var cameraView: NSView?
     private var cameraAspect: CGFloat = 16.0/9
     private(set) var cameraPanel: NSPanel?
     private var cameraChanged = false
-    func setCamera(_ view:NSView?,aspect:CGFloat = 16.0/9) {
-        if let old = cameraPanel { old.parent?.removeChildWindow(old); old.orderOut(nil); cameraPanel = nil }
-        cameraView = view; cameraAspect = aspect; cameraChanged = true
+    /// False from switching the camera on until its picture is ready; its window is clear until then.
+    private var cameraReady = true
+    static let cameraFade = 0.2
+    func setCamera(_ view:NSView?,aspect:CGFloat = 16.0/9,ready:Bool = true) {
+        if let old = cameraPanel {
+            cameraPanel = nil
+            if old.isVisible {
+                NSAnimationContext.runAnimationGroup({ c in
+                    c.duration = Self.cameraFade
+                    old.animator().alphaValue = 0
+                }) { old.orderOut(nil) }
+            } else { old.orderOut(nil) }
+        }
+        cameraView = view; cameraAspect = aspect; cameraReady = ready; cameraChanged = true
     }
+    /// The first good picture has been drawn: fade the camera in.
+    func revealCamera() {
+        guard !cameraReady else { return }
+        cameraReady = true
+        guard let p = cameraPanel else { return }
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = Self.cameraFade
+            p.animator().alphaValue = cameraOpacity
+        }
+    }
+    var cameraLayout = CameraLayout.full { didSet { if cameraLayout != oldValue { cameraChanged = true } } }
+    var cameraOnLeft = false { didSet { if cameraOnLeft != oldValue { cameraChanged = true } } }
+    /// While the camera glides between positions its panel covers the whole frame.
+    var cameraMorphing = false { didSet { if cameraMorphing != oldValue { cameraChanged = true } } }
+    var cameraOpacity: CGFloat = 1 { didSet { if cameraOpacity != oldValue, cameraReady { cameraPanel?.alphaValue = cameraOpacity } } }
+    /// Above other apps' windows, below every MangoFrame window: the frame, its bars, strokes and the controls.
+    static let cameraLevel = NSWindow.Level(rawValue:NSWindow.Level.floating.rawValue-2)
+    /// The frame's box in the camera panel's own points, with y pointing down, for drawing the picture.
+    private(set) var cameraArea = CGRect.zero
+    /// Lay out the bottom bar again, after a button was shown or hidden.
+    func refreshBar() { cameraChanged = true }
     private func placeCamera(_ box:CGRect,screen:CGRect,isolated:Bool) {
-        guard let cameraView, let window else { return }
-        let r = CameraFeed.frame(crop:box.offsetBy(dx:screen.minX,dy:screen.minY),screen:screen,aspect:cameraAspect)
+        guard let cameraView else { return }
+        // Always the whole frame: resizing the panel while the camera moves made it flash.
+        let b = CGRect(origin:.zero,size:box.size)
+        let r = CGRect(x:screen.minX+box.minX+b.minX,y:screen.minY+box.maxY-b.maxY,width:b.width,height:b.height)
+        cameraArea = CGRect(x:-b.minX,y:-b.minY,width:box.width,height:box.height)
         if cameraPanel == nil {
             let p = overlayPanel("MangoFrame camera",view:cameraView,frame:r)
-            p.level = window.level
+            // Not a child of the frame window, which would lift it to the frame's level.
+            p.level = Self.cameraLevel
             p.ignoresMouseEvents = true
-            window.addChildWindow(p,ordered:.below)
+            // Only here: the output and the movie get their own solid picture.
+            p.alphaValue = cameraReady ? cameraOpacity : 0
             cameraPanel = p
         }
         if let p = cameraPanel, p.frame != r { p.setFrame(r,display:true) }
-        if let p = cameraPanel, !p.isVisible {
-            if p.parent == nil { window.addChildWindow(p,ordered:.below) }
-            present(p,isolated:isolated)
-            p.order(.below,relativeTo:window.windowNumber)
-        }
+        if let p = cameraPanel, !p.isVisible { present(p,isolated:isolated) }
     }
     var visible: Bool { window?.isVisible == true }
     var padWindow:NSPanel?
@@ -119,8 +171,12 @@ final class CropGuide {
     var moveGrip: MoveGrip?
     var upperMoveGrip: MoveGrip?
     var recordRow: NSStackView?
+    /// The bar is a column at the right edge, above the corner handle.
+    var barUpright = false
     var recordActive = false
     private var laidOutRecording = false
+    /// The strip has faded out until the mouse asks for it.
+    var stripHidden = false
     private(set) var recordPanel: NSPanel?
     private(set) var sizePanel: NSPanel?
     private let sizeLabel = NSTextField(labelWithString:"")
@@ -128,9 +184,19 @@ final class CropGuide {
     private(set) var upperMovePanel: NSPanel?
     private(set) var screenCrop: CGRect?
     var isResizing:Bool { grip?.tracking == true }
-    var isDragging:Bool { isResizing || moveGrip?.tracking == true || upperMoveGrip?.tracking == true }
+    /// The arrows button is being used as a handle.
+    var carried = false
+    var isDragging:Bool { isResizing || carried || moveGrip?.tracking == true || upperMoveGrip?.tracking == true }
+    /// Over the visible part of a corner handle. It is a triangle: the empty half of its window lets the mouse through.
+    func isOverCorner(_ mouse:CGPoint) -> Bool {
+        func corner(_ p:NSPanel?,_ c:CornerStyle) -> Bool {
+            guard let p, p.isVisible, p.frame.contains(mouse) else { return false }
+            return isDragging || c.smallTriangle(CGRect(origin:.zero,size:p.frame.size)).contains(CGPoint(x:mouse.x-p.frame.minX,y:mouse.y-p.frame.minY))
+        }
+        return corner(gripPanel,.bottomRight) || corner(movePanel,.bottomLeft) || corner(upperMovePanel,.upperRight)
+    }
     func isOverControls(_ mouse:CGPoint) -> Bool {
-        [padWindow,topPanel,gripPanel,movePanel,upperMovePanel,recordPanel].contains { $0?.isVisible == true && $0?.frame.contains(mouse) == true }
+        [padWindow,topPanel,stripHidden ? nil : recordPanel].contains { $0?.isVisible == true && $0?.frame.contains(mouse) == true } || isOverCorner(mouse)
     }
     private func overlayPanel(_ title:String, view:NSView, frame:CGRect) -> NSPanel {
         let p = LecturePanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -145,45 +211,81 @@ final class CropGuide {
     private func attach(_ panel:NSPanel) {
         if let window, panel.parent !== window { window.addChildWindow(panel,ordered:.above) }
     }
-    static func gripSide(_ size:CGSize) -> CGFloat { min(48,size.width/4,size.height/4) }
-    private func placeFrameControls(_ box:CGRect, screen:CGRect, isolated:Bool) {
+    // Graphics tools first (the laser pen), then recording, then the camera's buttons.
+    static let gripMax: CGFloat = 31
+    static func gripSide(_ size:CGSize) -> CGFloat { min((gripMax*App.uiScale).rounded(),size.width/4,size.height/4) }
+    /// The bars and the corner handles stand 4 points off the sharp amber line, which is 1 point wide. The handles' own
+    /// drawing begins 1 point inside their panel.
+    static let margin: CGFloat = 5, gripMargin: CGFloat = 4
+    /// In a lying frame the bar with the buttons lies at the lower edge. Only where it is so wide that it would cover the
+    /// chalkboard's ledge in the middle it stands just above that, also where there is no board: it does not jump when one comes.
+    static func barLift(_ frame:CGSize,bar:CGFloat) -> CGFloat {
+        let unit = max(frame.width,frame.height)/1920, ledge = max(0.225*frame.width/Renderer.boardAspect,240*unit), side = gripSide(frame)
+        guard frame.width-margin-side-4-bar < frame.width/2+ledge+6 else { return 0 }
+        return max(0,CGFloat(BoardPicture.ledge)*unit+4-margin).rounded()
+    }
+    /// Above the handles' margin line: nearer to the edge by itself, higher above the ledge.
+    static func barRise(_ frame:CGSize,bar:CGFloat) -> CGFloat { let l = barLift(frame,bar:bar); return l > 0 ? l : -2 }
+    private func placeFrameControls(_ frame:CGRect, screen:CGRect, isolated:Bool) {
+        let box = frame.insetBy(dx:Self.margin,dy:Self.margin), rim = frame.insetBy(dx:Self.gripMargin,dy:Self.gripMargin)
         if let topRow {
-            let width:CGFloat = 130, height:CGFloat = 28
-            let x = screen.minX + min(max(0,box.minX+4), max(0,screen.width-width))
-            let y = screen.minY + min(max(0,box.maxY-height+2), max(0,screen.height-height))
+            // Exactly the size of its contents: a smaller panel would be stretched by AppKit, past the frame's edge.
+            topRow.layoutSubtreeIfNeeded()
+            let fit = topRow.fittingSize, width = fit.width.rounded(.up), height = fit.height.rounded(.up)
+            let x = screen.minX + min(max(0,box.minX), max(0,screen.width-width))
+            let y = screen.minY + min(max(0,box.maxY-height), max(0,screen.height-height))
             let r = CGRect(x:x,y:y,width:width,height:height)
             if topPanel == nil { topPanel = overlayPanel("MangoFrame crop menu",view:topRow,frame:r) }
             if let p = topPanel { put(p,r,isolated:isolated) }
         }
-        let side = Self.gripSide(box.size)
-        if let moveGrip {
-            let r = CGRect(x:screen.minX+box.minX,y:screen.minY+box.minY,width:side,height:side)
+        let side = Self.gripSide(frame.size)
+        recordRow?.layoutSubtreeIfNeeded()
+        let barWide = (recordRow?.fittingSize.width ?? 0).rounded(.up)
+        if let moveGrip, barUpright || box.maxX-side-barWide-4 >= box.minX+side {
+            let r = CGRect(x:screen.minX+rim.minX,y:screen.minY+rim.minY,width:side,height:side)
             if movePanel == nil { movePanel = overlayPanel("MangoFrame move grip",view:moveGrip,frame:r) }
             if let p = movePanel { put(p,r,isolated:isolated) }
         }
         if let upperMoveGrip {
-            let r = CGRect(x:screen.minX+box.maxX-side,y:screen.minY+box.maxY-side,width:side,height:side)
+            let r = CGRect(x:screen.minX+rim.maxX-side,y:screen.minY+rim.maxY-side,width:side,height:side)
             if upperMovePanel == nil { upperMovePanel = overlayPanel("MangoFrame upper move grip",view:upperMoveGrip,frame:r) }
             if let p = upperMovePanel { put(p,r,isolated:isolated) }
         }
         if let recordRow {
-            let w = min(recordActive ? 214 : 35,max(25,box.width-side*2-6))
-            let r = CGRect(x:screen.minX+box.maxX-side-w-4,y:screen.minY+box.minY+3,width:w,height:24)
+            recordRow.layoutSubtreeIfNeeded()
+            let fit = recordRow.fittingSize
+            if barUpright {
+                // Never squeezed: in a low frame it reaches out past the upper edge, as far as the screen goes.
+                let w = fit.width.rounded(.up), h = fit.height.rounded(.up), y = max(0,min(box.minY+side+4,screen.height-h))
+                if y+h > box.maxY-side, upperMovePanel?.isVisible == true { upperMovePanel?.orderOut(nil) }
+                let r = CGRect(x:screen.minX+max(0,box.maxX-w),y:screen.minY+y,width:w,height:h)
+                if recordPanel == nil { recordPanel = overlayPanel("MangoFrame recording controls",view:recordRow,frame:r) }
+                if let p = recordPanel { put(p,r,isolated:isolated) }
+            } else {
+            // Never squeezed: in a narrow frame it reaches out past the left edge, as far as the screen goes.
+            let w = fit.width.rounded(.up), x = max(0,box.maxX-side-w-4)
+            // The lower left handle would lie under it there; the upper right one does the same.
+            if x < box.minX+side, movePanel?.isVisible == true { movePanel?.orderOut(nil) }
+            let r = CGRect(x:screen.minX+x,y:screen.minY+box.minY+Self.barRise(frame.size,bar:w),width:w,height:fit.height.rounded(.up))
             if recordPanel == nil { recordPanel = overlayPanel("MangoFrame recording controls",view:recordRow,frame:r) }
             if let p = recordPanel { put(p,r,isolated:isolated) }
+            }
         }
         if let grip {
             let width = side
-            let x = screen.minX + min(max(0,box.maxX-width), max(0,screen.width-width))
-            let y = screen.minY + min(max(0,box.minY), max(0,screen.height-width))
+            let x = screen.minX + min(max(0,rim.maxX-width), max(0,screen.width-width))
+            let y = screen.minY + min(max(0,rim.minY), max(0,screen.height-width))
             let r = CGRect(x:x,y:y,width:width,height:width)
             if gripPanel == nil { gripPanel = overlayPanel("MangoFrame crop grip",view:grip,frame:r) }
             if let p = gripPanel { put(p,r,isolated:isolated) }
         }
     }
+    // The ☰ and ✕ bar keeps its size; the controls open below it.
+    var barWidth: CGFloat { topRow?.fittingSize.width.rounded(.up) ?? 0 }
+    static let barColor = NSColor(white:0.12,alpha:0.70)
     private func put(_ panel:NSPanel,_ frame:CGRect,isolated:Bool) {
         attach(panel)
-        if frame.size != panel.frame.size { panel.setFrame(frame,display:false) }
+        if frame.size != panel.frame.size { panel.setFrame(frame,display:panel.isVisible) }
         else if frame.origin != panel.frame.origin { panel.setFrameOrigin(frame.origin) }
         if !panel.isVisible { present(panel,isolated:isolated) }
     }
@@ -192,13 +294,14 @@ final class CropGuide {
             if sizePanel?.isVisible == true { sizePanel?.orderOut(nil) }
             return
         }
-        let w:CGFloat = min(108,r.width-8)
+        let w:CGFloat = min((108*App.uiScale).rounded(),r.width-8)
         guard w>25,r.height>=60 else { sizePanel?.orderOut(nil); return }
         if sizeLabel.stringValue != text { sizeLabel.stringValue = text }
-        sizeLabel.font = .monospacedDigitSystemFont(ofSize:11,weight:.medium)
+        sizeLabel.font = .monospacedDigitSystemFont(ofSize:(11*App.uiScale).rounded(),weight:.medium)
         sizeLabel.alignment = .center
         sizeLabel.textColor = NSColor(srgbRed:1,green:0.76,blue:0.4,alpha:0.98)
-        let frame = CGRect(x:r.maxX-w-6,y:r.minY+min(Self.gripSide(r.size)+3,r.height-24),width:w,height:19)
+        let bar = recordPanel?.frame.size ?? .zero, above = barUpright ? Self.gripSide(r.size) : max(Self.gripSide(r.size),bar.height+Self.barLift(r.size,bar:bar.width))
+        let frame = CGRect(x:r.maxX-w-6-(barUpright ? bar.width : 0),y:r.minY+min(above+3,r.height-24),width:w,height:(19*App.uiScale).rounded())
         if sizePanel == nil {
             sizeLabel.wantsLayer = true
             sizeLabel.layer?.backgroundColor = NSColor(white:0.06,alpha:0.68).cgColor
@@ -294,6 +397,7 @@ final class CropGuide {
         edge.frame = CGRect(origin:CGPoint(x:Self.glow,y:Self.glow),size:box.size)
         screenCrop = box.offsetBy(dx:rect.minX,dy:rect.minY)
         placeGlow(box.size,scale:scale)
+        placeProgress()
         CATransaction.commit()
         if !w.isVisible { present(w,isolated:isolated) }
         guard layoutNeeded || cameraChanged || recordActive != laidOutRecording else { return }

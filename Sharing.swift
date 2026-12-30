@@ -4,7 +4,7 @@ import ApplicationServices
 enum PreviewSize: String, CaseIterable {
     case small = "Small", large = "Large"
     func frame(in visible: CGRect, ratio: CGFloat) -> CGRect {
-        let w = min(self == .small ? CGFloat(240) : 480, max(64,visible.width-32), max(64,(visible.height-32)*ratio))
+        let w = min((self == .small ? CGFloat(240) : 480)*(ratio < 1 ? 2.0/3 : 1), max(64,visible.width-32), max(64,(visible.height-32)*ratio))
         return CGRect(x:visible.maxX-16-w,y:visible.minY+16,width:w,height:w/ratio)
     }
 }
@@ -22,6 +22,7 @@ struct PermissionState {
 extension App {
     func revealMenu() {
         guard !checking && !verifying else { return }
+        if minimized { minimize(false); return }
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.menuOpen else { return }
             if self.guide.topPanel?.isVisible == true && self.frameMenu.window != nil {
@@ -51,7 +52,7 @@ extension App {
         config.arguments = ["--reopen-setup"]
         NSWorkspace.shared.openApplication(at:Bundle.main.bundleURL,configuration:config) { next,error in
             DispatchQueue.main.async {
-                if let next, next.processIdentifier != getpid() { NSApp.terminate(nil) }
+                if let next, next.processIdentifier != getpid() { self.quitAgreed = true; NSApp.terminate(nil) }
                 else { self.report(error?.localizedDescription ?? "Reopen MangoFrame from Finder.") }
             }
         }

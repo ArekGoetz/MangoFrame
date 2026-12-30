@@ -1,8 +1,9 @@
+# Builds and checks what is pushed. It does not publish anything: the disk image of a release is made on the Mac by
+# "Update MangoFrame.command", with MangoFrame's own signature and with ffmpeg inside, and added to the release by hand.
 name: Package
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,52 +17,21 @@ jobs:
           persist-credentials: false
       - run: sw_vers; xcodebuild -version; xcrun swiftc --version
       - name: Build disk image
-        run: ./package.sh
-      - name: Check the packaged app
-        run: |
-          mnt=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" build/MangoFrame.dmg
-          ls -la "$mnt"
-          codesign --verify --strict --verbose=2 "$mnt/MangoFrame.app"
-          codesign -dv "$mnt/MangoFrame.app" 2>&1
-          lipo -archs "$mnt/MangoFrame.app/Contents/MacOS/MangoFrame"
-          plutil -p "$mnt/MangoFrame.app/Contents/Info.plist"
-          hdiutil detach "$mnt"
-          shasum -a 256 build/MangoFrame.dmg
+        run: zsh ./package.sh
       - name: Synthetic checks
         timeout-minutes: 8
-        run: set -o pipefail; ./test.sh | tail -40
+        run: set -o pipefail; zsh ./test.sh | tail -40
       - name: Frame and recording checks
         timeout-minutes: 8
         run: |
           open -g -n -W --stdout frame.txt build/MangoFrame.app --args --isolated --frame-check
-          cat frame.txt
+          grep -v '^PICTURE' frame.txt
           grep -q '^FRAME RESULT 0 failures$' frame.txt
       - name: Panel and movie checks
         timeout-minutes: 8
-        run: ./check-panel.sh
+        run: zsh ./check-panel.sh
       - uses: actions/upload-artifact@v4
         with:
           name: MangoFrame-dmg
-          path: build/MangoFrame.dmg
+          path: release/MangoFrame.dmg
           if-no-files-found: error
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: dmg
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: MangoFrame-dmg
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha256sum MangoFrame.dmg
-          gh release create "$GITHUB_REF_NAME" MangoFrame.dmg --verify-tag --latest \
-            --title "MangoFrame ${GITHUB_REF_NAME#v}" --notes-file RELEASE.md

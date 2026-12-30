@@ -1,16 +1,18 @@
 import Foundation
 
 enum Format: Equatable, CaseIterable {
-    case wide, cinema
+    case wide, cinema, portrait, tall
     case matched(width: Int, height: Int)
 
     // The matched option requires a live display mode, so it is not a static preset.
-    static let allCases: [Format] = [.wide, .cinema]
+    static let allCases: [Format] = [.wide, .cinema, .portrait, .tall]
     static let matchDisplayTag = 2
     init?(rawValue: Int) {
         switch rawValue {
         case 0: self = .wide
         case 1: self = .cinema
+        case 3: self = .portrait
+        case 4: self = .tall
         default: return nil
         }
     }
@@ -18,6 +20,8 @@ enum Format: Equatable, CaseIterable {
         switch self {
         case .wide: return 0
         case .cinema: return 1
+        case .portrait: return 3
+        case .tall: return 4
         case .matched: return Self.matchDisplayTag
         }
     }
@@ -26,11 +30,15 @@ enum Format: Equatable, CaseIterable {
               (2...32768).contains(pixels.width), (2...32768).contains(pixels.height) else { return nil }
         return .matched(width: Int(pixels.width.rounded()), height: Int(pixels.height.rounded()))
     }
+    /// Higher than wide: sizes go by the height, and the camera has places of its own.
+    var upright: Bool { ratio < 1 }
     var isNative: Bool { if case .matched = self { return true }; return false }
     var ratio: CGFloat {
         switch self {
         case .wide: return 16.0/9
         case .cinema: return 20.0/9
+        case .portrait: return 9.0/20
+        case .tall: return 9.0/16
         case let .matched(width, height): return CGFloat(width)/CGFloat(height)
         }
     }
@@ -38,6 +46,8 @@ enum Format: Equatable, CaseIterable {
         switch self {
         case .wide: return (16,9)
         case .cinema: return (20,9)
+        case .portrait: return (9,20)
+        case .tall: return (9,16)
         case let .matched(width, height):
             var a = width, b = height
             while b != 0 { (a,b) = (b,a%b) }
@@ -47,7 +57,9 @@ enum Format: Equatable, CaseIterable {
     var title: String {
         switch self {
         case .wide: return "16:9"
-        case .cinema: return "2.22:1"
+        case .cinema: return "20:9"
+        case .portrait: return "9:20"
+        case .tall: return "9:16"
         case .matched:
             let (w,h) = ratioUnits
             return w == 8 && h == 5 ? "External display (16:10)" : "External display (\(w):\(h))"
@@ -57,6 +69,8 @@ enum Format: Equatable, CaseIterable {
         switch self {
         case .wide: return (1920,1080)
         case .cinema: return (1920,864)
+        case .portrait: return (864,1920)
+        case .tall: return (1080,1920)
         case let .matched(width, height):
             // Use the display's shape, not its pixel count. Bound encoding cost
             // to HD and round both dimensions to encoder-safe even pixels.
@@ -74,17 +88,6 @@ enum Resolution: Int, CaseIterable {
     func dimensions(_ format: Format) -> (width:Int,height:Int) {
         let d = format.videoDimensions
         return (d.width*multiplier,d.height*multiplier)
-    }
-    func crop(_ format: Format, source: CGSize, pixels: CGSize, center:CGPoint? = nil, startup:Bool = false) -> CGRect {
-        let d = dimensions(format)
-        let identical = abs(pixels.width-CGFloat(d.width))<0.5 && abs(pixels.height-CGFloat(d.height))<0.5
-        let factor:CGFloat = startup && identical ? 0.5 : 1
-        let available = CGSize(width:min(CGFloat(d.width),pixels.width)*factor,height:min(CGFloat(d.height),pixels.height)*factor)
-        var r = pixelCrop(fit(available,format.ratio),source:pixels,pixels:source)
-        let p = center ?? CGPoint(x:source.width/2,y:source.height/2)
-        r.origin.x = min(max(0,source.width-r.width),max(0,p.x-r.width/2))
-        r.origin.y = min(max(0,source.height-r.height),max(0,p.y-r.height/2))
-        return r
     }
 }
 
@@ -178,19 +181,51 @@ struct Framing {
     private(set) var target: CGRect
     private(set) var auto = true
     var autoZoom = true
-    var fine = false
-    // Width step for preview-pad and shortcut zoom, in source points. Zero disables it.
-    var zoomSnap: CGFloat = 0
-    private func zoomWidth(_ level:CGFloat) -> CGFloat {
-        let w = wide.width/level
-        // Fit always means the whole available width, even between two multiples.
-        guard zoomSnap > 0, level > 1 else { return w }
-        return min(wide.width,max(1,(w/zoomSnap).rounded(.toNearestOrAwayFromZero))*zoomSnap)
+    // Source pixels per point, so that zoom stages are real pixel widths.
+    var sourceScale: CGFloat = 1
+    static let hdWidth: CGFloat = 1920
+    /// Crop widths for + and −, in source pixels, narrowest first: half HD, a step between,
+    /// HD, a step between, and the widest crop. The app starts on the third. A source hardly
+    /// wider than HD has one or no stage above it; a narrower one starts at its full width.
+    static func stageWidths(widest:CGFloat) -> [CGFloat] {
+        let hd = widest < hdWidth+48 ? widest : hdWidth
+        let half = widest < 1280 ? widest/2 : hdWidth/2
+        func between(_ a:CGFloat,_ b:CGFloat) -> CGFloat {
+            // An equal step on both sides, rounded to a multiple of 240 where that fits.
+            let middle = (a*b).squareRoot(), round = (middle/240).rounded()*240
+            return round > a*1.05 && round < b/1.05 ? round : middle
+        }
+        let lower = [half,between(half,hd),hd]
+        if hd == widest { return lower }
+        return widest < hdWidth*1.2 ? lower+[widest] : lower+[between(hd,widest),widest]
     }
-    var stops: [CGFloat] { fine ? [1, pow(3,0.2), pow(3,0.4), pow(3,0.6), pow(3,0.8), 3] : Self.presets }
+    /// The same for an upright frame, by its height: multiples of 120, starting at 1080 or the largest that fits.
+    static let heightStep: CGFloat = 120, startHeight: CGFloat = 1080
+    static func stageHeights(tallest:CGFloat) -> [CGFloat] {
+        let k = heightStep
+        guard tallest >= 4*k else { return [tallest/2,tallest*0.75,tallest] }
+        let start = min(startHeight,(tallest/k+1e-9).rounded(.down)*k), low = max(k,(start/2/k).rounded(.up)*k)
+        let lower = [low,((low+start)/2/k).rounded()*k,start]
+        if tallest-start < 0.5 { return lower }
+        guard tallest > start*1.2 else { return lower+[tallest] }
+        return lower+[((start*tallest).squareRoot()/k).rounded()*k,tallest]
+    }
+    /// The same stages in source points.
+    var stages: [CGFloat] {
+        if format.upright {
+            var s = Self.stageHeights(tallest:wide.height*sourceScale).map { $0/sourceScale*format.ratio }
+            s[s.count-1] = wide.width
+            return s
+        }
+        var s = Self.stageWidths(widest:wide.width*sourceScale).map { $0/sourceScale }
+        s[s.count-1] = wide.width
+        return s
+    }
+    mutating func startAtHD() { setCrop(centered(stages[2],on:wide),cue:"Start") }
+    private var narrowest: CGFloat { min(wide.width/3,stages[0]) }
     var director: Director?
     var travel: CGSize {
-        CGSize(width:(size.width-base.width)/(fine ? 6:3), height:(size.height-base.height)/(fine ? 6:3))
+        CGSize(width:(size.width-base.width)/3, height:(size.height-base.height)/3)
     }
     var zoomFactor: CGFloat { wide.width/crop.width }
     var enlarging: Bool { !oneToOne && crop.width+0.01 < parityWidth }
@@ -236,7 +271,7 @@ struct Framing {
     private var typingFrame = false
     private var from: CGRect
     private var start = 0.0
-    private var wide: CGRect { fit(size, format.ratio) }
+    var wide: CGRect { fit(size, format.ratio) }
 
     init(_ size: CGSize, _ format: Format = .wide) {
         self.size = size
@@ -266,6 +301,7 @@ struct Framing {
         typingFrame = false
         focused = nil
         coolUntil = 0
+        follow = nil
         target = crop
     }
     mutating func setBlank(_ value: Bool) { blank = value; clearIntent() }
@@ -284,6 +320,57 @@ struct Framing {
         lastCue = cue
     }
     mutating func holdPositionForDrag() { target = crop; from = crop; initialSlope = 0 }
+
+    // A hand drag moves the output at once. The crop trails the hand through a light average
+    // of its velocity, so jerky mouse motion still gives a smooth picture. Critically damped, as if the frame moved
+    // through a thick liquid: it follows a moment later and comes to rest softly.
+    static let followSmoothing = 0.055
+    static var followLag = 0.23
+    /// Within this many points the trailing speeds up; within the second it lands exactly.
+    static let briskWithin = 24.0, landWithin: CGFloat = 0.35
+    private var follow: (goal:CGRect, velocity:SIMD3<Double>, last:Double, cue:String?)?
+    var following: Bool { follow != nil }
+    mutating func drag(to goal:CGRect, at now:Double) {
+        if follow == nil {
+            setAuto(false)
+            oneToOne = false
+            follow = (goal:goal,velocity:SIMD3<Double>(),last:now,cue:nil)
+        }
+        follow?.goal = goal; follow?.cue = nil
+        target = goal
+        lastCue = "Grip"
+    }
+    /// The hand let go: glide on to `goal` with the same motion, then settle exactly on it.
+    mutating func release(to goal:CGRect, cue:String, at now:Double) {
+        if follow == nil { drag(to:goal,at:now) }
+        follow?.goal = goal; follow?.cue = cue
+        target = goal
+        decisions += 1
+    }
+    private mutating func trail(_ t:Double) {
+        guard var f = follow else { return }
+        let dt = max(0,min(0.05,t-f.last))
+        f.last = t
+        func state(_ r:CGRect) -> SIMD3<Double> { SIMD3(Double(r.midX),Double(r.midY),log(Double(r.width))) }
+        let s = state(crop), g = state(f.goal)
+        // Close to the goal the lag shortens, so the last pixels settle briskly instead of creeping.
+        let gap = max(abs(g.x-s.x),abs(g.y-s.y),abs(g.z-s.z)*Double(crop.width))
+        let lag = Self.followLag*min(1,max(0.6,gap/Self.briskWithin))
+        let a = 1-exp(-dt/Self.followSmoothing)
+        f.velocity += ((g-s)/lag-f.velocity)*a
+        let n = s+f.velocity*dt
+        let w = min(wide.width,max(min(smallestHand,f.goal.width),CGFloat(exp(n.z)))), h = w/format.ratio
+        let next = CGRect(x:min(max(0,size.width-w),max(0,CGFloat(n.x)-w/2)),
+                          y:min(max(0,size.height-h),max(0,CGFloat(n.y)-h/2)),width:w,height:h)
+        let left = max(abs(next.minX-f.goal.minX),abs(next.minY-f.goal.minY),abs(next.width-f.goal.width))
+        let still = abs(f.velocity.x)+abs(f.velocity.y)+abs(f.velocity.z)*Double(w) < 12
+        if left < Self.landWithin && still {
+            crop = f.goal; target = f.goal; from = f.goal; start = t; initialSlope = 0
+            if let cue = f.cue { lastCue = cue; follow = nil; return }
+            f.velocity = .zero
+        } else { crop = next }
+        follow = f
+    }
     func translated(_ base:CGRect, delta:CGPoint) -> CGRect {
         CGRect(x:min(max(0,size.width-base.width),max(0,base.minX+delta.x)),
                y:min(max(0,size.height-base.height),max(0,base.minY+delta.y)),
@@ -301,20 +388,24 @@ struct Framing {
         setCrop(next,cue:"Move grip",at:now)
     }
     mutating func change(_ newFormat: Format) {
-        let zoom = zoomFactor
-        let center = CGPoint(x:crop.midX,y:crop.midY)
+        let zoom = zoomFactor, high = crop.height, was = format.upright
+        // Every new shape lands in the middle of the screen.
+        let center = CGPoint(x:size.width/2,y:size.height/2)
         format = newFormat
-        let w = min(wide.width,wide.width/zoom), h = w/format.ratio
+        // Between wide and upright: the size it starts with. From one upright shape to the other the height stays.
+        let want = format.upright != was ? stages[2] : was ? high*format.ratio : wide.width/zoom
+        let w = min(wide.width,want), h = w/format.ratio
         let resized = CGRect(x:center.x-w/2,y:center.y-h/2,width:w,height:h)
         setCrop(translated(resized,delta:.zero),cue:"Shape")
     }
     // The same projected endpoint drives button state, shortcuts and actual movement.
     // Repeated presses accumulate against the pending manual endpoint, not a stale frame.
     private var base: CGRect { auto ? crop : target }
-    static let duration = 0.36
-    static let zoomOutDuration = 0.65
+    // As slow as the frame follows a hand on its handles, so arrows, zoom and dragging feel alike.
+    static var duration = 0.95
+    static var zoomOutDuration = 1.25
     static func duration(_ step:Step) -> Double { step == .minus ? zoomOutDuration : duration }
-    static let automaticZoomDuration = 1.8
+    static var automaticZoomDuration = 1.8
     private var glideDuration = Self.duration
     private var initialSlope: CGFloat = 0
     private var pixelStep: CGSize = .zero
@@ -335,16 +426,14 @@ struct Framing {
         if zoom == 1 && abs(ox-b.minX) < 1e-9 && abs(oy-b.minY) < 1e-9 { return nil }
         return CGRect(x:ox,y:oy,width:w,height:h)
     }
-    static let presets: [CGFloat] = [1, sqrt(3.0), 3]
     private func manualEndpoint(_ step:Step, held:Bool) -> CGRect? {
         guard !blank else { return nil }
         if step.isZoom {
-            // Compute widths from Fit, so revisiting a stop never accumulates drift.
-            // Neighbouring stops can share a snapped width; take the first real change.
-            let b = base.width
+            // Stages are absolute widths, so revisiting one never accumulates drift.
+            let b = base.width, all = stages
             let next = step == .plus
-                ? (held ? [3] : stops).map(zoomWidth).first { $0 < b-1e-7 }
-                : (held ? [1] : stops.reversed()).map(zoomWidth).first { $0 > b+1e-7 }
+                ? (held ? [all[0]] : all).last { $0 < b-1e-7 }
+                : (held ? [all[all.count-1]] : all).first { $0 > b+1e-7 }
             guard let w = next else { return nil }
             let h = w/format.ratio
             return CGRect(x:min(max(0,size.width-w),max(0,base.midX-w/2)),
@@ -353,7 +442,7 @@ struct Framing {
         let delta = step.pan
         guard let tap = endpoint(x:delta.x*travel.width/base.width,y:delta.y*travel.height/base.height,zoom:1) else { return nil }
         guard held else { return tap }
-        // Cut on the actual displayed frame, even during an earlier glide.
+        // From the actual displayed frame, even during an earlier glide.
         var cut = crop
         if delta.x != 0 { cut.origin.x = delta.x < 0 ? 0 : max(0,size.width-crop.width) }
         if delta.y != 0 { cut.origin.y = delta.y < 0 ? 0 : max(0,size.height-crop.height) }
@@ -365,20 +454,12 @@ struct Framing {
         advance(t)
         guard let next = manualEndpoint(step,held:held) else { return false }
         let time = Self.duration(step)
-        let slope = min(2,continuingSlope(toward:next,at:t)*CGFloat(time/glideDuration))
+        let slope = min(CGFloat(Self.thickness),continuingSlope(toward:next,at:t)*CGFloat(time/glideDuration))
         if auto { director?.correct(step, held:held, at:t) }
         setAuto(false)
         if step.isZoom { oneToOne = false }
-        if held && !step.isZoom {
-            crop = next
-            target = next
-            from = next
-            initialSlope = 0
-            lastCue = "Edge"
-            decisions += 1
-        } else {
-            glide(next,"Manual",t,slope:slope,lasting:time)
-        }
+        // Held arrows glide to the edge the same way.
+        glide(next,held && !step.isZoom ? "Edge" : "Manual",t,slope:slope,lasting:time)
         return true
     }
     @discardableResult
@@ -395,7 +476,7 @@ struct Framing {
     private func continuingSlope(toward next: CGRect,at t: Double) -> CGFloat {
         guard crop != target else { return 0 }
         let u = min(1,max(0,(t-start)/glideDuration))
-        let speed = .pi/2*sin(.pi*u)+initialSlope*(1-u)*(1-3*u)
+        let speed = CGFloat(Self.viscous(u,from:Double(initialSlope)).speed)
         let oldScale = log(target.width/from.width), newScale = log(next.width/crop.width)
         var slope: CGFloat = 0
         if abs(oldScale)>1e-10 && abs(newScale)>1e-10 {
@@ -408,7 +489,7 @@ struct Framing {
             }
         }
         // Reversals start at rest. Bound inherited velocity to keep the curve monotone.
-        return max(0,min(2,slope))
+        return max(0,min(CGFloat(Self.thickness),slope))
     }
     private mutating func glide(_ next: CGRect, _ cue: String, _ t: Double, slope: CGFloat = 0, lasting: Double = Self.duration) {
         if auto, let director, !director.committing {
@@ -426,11 +507,12 @@ struct Framing {
         coolUntil = t + 1.15
     }
     mutating func advance(_ t: Double) {
+        if follow != nil { trail(t); return }
         guard !blank, crop != target else { return }
         let u = (t-start)/glideDuration
         if u >= 1-1e-10 { crop = target; return }
         guard u > 0 else { crop = from; return }
-        let p = (1-cos(.pi*u))/2 + initialSlope*u*(1-u)*(1-u)
+        let p = CGFloat(Self.viscous(u,from:Double(initialSlope)).place)
         // Log scale gives equal perceptual steps. Interpolate position with the same
         // width fraction so a fixed zoom pivot and an edge-aligned crop stay fixed.
         let dw = target.width-from.width
@@ -582,18 +664,26 @@ extension Framing {
                       width:crop.width,height:crop.height)
     }
     static let cornerSnap: CGFloat = 48
+    /// The width of one step of the corner handle: 48 pixels, or 120 pixels of height in an upright frame.
+    var snapStep: CGFloat { format.upright ? Self.heightStep*format.ratio : Self.cornerSnap }
+    static let hdPull: CGFloat = 96
     // Keep the frame's centre until an edge of the screen stops it, then grow one-sided.
     private func centered(_ width:CGFloat,on base:CGRect) -> CGRect {
         let h = width/format.ratio
         return CGRect(x:min(max(0,size.width-width),max(0,base.midX-width/2)),
                       y:min(max(0,size.height-h),max(0,base.midY-h/2)),width:width,height:h)
     }
+    /// A frame of this shape about as wide as one of another shape was.
+    func largeOrHalf(_ r:CGRect) -> CGRect { centered(min(wide.width,max(smallestHand,min(r.width,r.height*format.ratio))),on:r) }
     func snappedCorner(_ draft:CGRect, base:CGRect, pixels:CGSize) -> CGRect {
         guard pixels.width>0, size.width>0 else { return draft }
-        let step = Self.cornerSnap, scale = pixels.width/size.width
+        let step = snapStep, scale = pixels.width/size.width
         // A drag to the limit means Fit, which need not be a multiple of the step.
         if draft.width >= wide.width-1e-6 { return draft }
-        let low = ceil(min(base.width,wide.width/3)*scale/step-1e-9), high = floor(wide.width*scale/step+1e-9)
+        // Near HD, land on it exactly. A source narrower than HD uses its full width.
+        let widest = wide.width*scale, hd = Self.stageWidths(widest:widest)[2]
+        if !format.upright, abs(draft.width*scale-hd) <= Self.hdPull { return centered(hd == widest ? wide.width : hd/scale,on:base) }
+        let low = ceil(min(base.width,smallestHand)*scale/step-1e-9), high = floor(wide.width*scale/step+1e-9)
         guard low <= high else { return draft }
         let n = min(high,max(low,(draft.width*scale/step).rounded(.toNearestOrAwayFromZero)))
         return centered(n*step/scale,on:base)
@@ -606,8 +696,24 @@ extension Framing {
         let pull = (delta.x+delta.y/r)/(1+1/(r*r))
         var w = base.width+2*pull
         if w > 2*base.midX { w = base.maxX+pull }
-        return centered(min(wide.width,max(min(base.width,wide.width/3),w)),on:base)
+        return centered(min(wide.width,max(min(base.width,smallestHand),w)),on:base)
     }
+    /// The narrowest frame a hand resize reaches, already on a snap step, so release never jumps out.
+    var smallestHand: CGFloat {
+        let scale = max(sourceScale,1e-6), step = snapStep
+        let snapped = (narrowest*scale/step-1e-9).rounded(.up)*step/scale
+        return min(wide.width,max(narrowest,snapped))
+    }
+    /// A body pulled to its place through a thick liquid: it starts gently, or with the speed it still has, is fastest
+    /// early and comes to rest slowly, never beyond its place. Time and way run from 0 to 1.
+    static let thickness = 6.5
+    static func viscous(_ u:Double,from speed:Double = 0) -> (place:Double,speed:Double) {
+        let k = thickness, end = exp(-k), t = min(1,max(0,u)), e = exp(-k*t)
+        // The speed counts for the way actually covered by the end, a little less than what is left at an infinite time.
+        let v = min(k,max(0,speed)*(1-(1+k)*end)/(1-min(k,max(0,speed))*end)), whole = 1-(1+k-v)*end
+        return ((1-(1+(k-v)*t)*e)/whole,(v+k*(k-v)*t)*e/whole)
+    }
+    static func ease(_ u:Double) -> Double { viscous(u).place }
     mutating func resizeCorner(from base:CGRect,delta:CGPoint,at now:Double) {
         let next = cornerCrop(from:base,delta:delta)
         oneToOne = false

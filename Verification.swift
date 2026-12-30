@@ -34,26 +34,23 @@ final class Verification {
             a.dashboard.refresh()
             let more = NSMenu(title:"More")
             a.menuNeedsUpdate(more)
-            check(more.items.count <= 12 && more.items.contains(where:{$0.title.hasPrefix("Source")}) && more.items.contains(where:{$0.title.hasPrefix("Output")}),"compact advanced controls")
-            let pairs = a.dashboard.panel.view.subviews.compactMap { $0 as? NSSegmentedControl }
-            check(pairs.count == 12 && pairs.filter { !$0.isHidden }.count == 11 && pairs.allSatisfy { $0.segmentCount == 2 && $0.frame.height >= 27 } && pairs.first(where:{$0.tag == 7})?.isEnabled == false,"large binary controls with match option hidden without display")
-            check(a.fps == 30 && !a.recorder.recording && !a.framing.fine,"quiet defaults")
-            check(!a.dashboard.panel.view.subviews.compactMap{$0 as? NSButton}.contains{$0.title=="● Record" && $0.isEnabled},"no accidental recording in Test")
+            check(more.items.count <= 22 && more.items.contains(where:{$0.title.hasPrefix("Source")}) && more.items.contains(where:{$0.title.hasPrefix("Output")}),"compact advanced controls")
+            let pairs = a.dashboard.panel.view.subviews.compactMap { $0 as? NSSegmentedControl }.filter { $0.tag < 13 }
+            check(pairs.count == 11 && pairs.filter { !$0.isHidden }.count == 10 && pairs.allSatisfy { $0.segmentCount == ($0.tag == 2 ? 4 : 2) && $0.frame.height >= 27 } && pairs.first(where:{$0.tag == 7})?.isEnabled == false,"large binary controls; resolution moved to the bar")
+            check(a.fps == 30 && !a.recorder.recording,"quiet defaults")
+            check(!a.dashboard.panel.view.subviews.compactMap{$0 as? NSButton}.contains{$0.title.contains("Record") || $0.title.contains("sharing")},"no recording or sharing from the controls")
             let d = Director()
             var f = Framing(CGSize(width:1920,height:1080))
             f.director = d
-            f.fine = true
-            for i in 1...5 {
-                let t = Double(i)
-                f.move(.plus,at:t); f.advance(t+0.5)
-                check(abs(f.zoomFactor-pow(3,Double(i)/5))<1e-6,"fine exponential stops")
-            }
-            check(!f.canMove(.plus),"fine limit")
+            f.move(.plus,at:1); f.advance(1.99)
+            check(abs(f.crop.width-1440)<1e-6,"first stage below HD")
+            f.move(.plus,at:2); f.advance(2.99)
+            check(abs(f.crop.width-960)<1e-6 && !f.canMove(.plus),"half HD is the closest stage")
             f.move(.left,at:7,held:true)
-            for i in 1...6 {
+            for i in 1...3 {
                 let t = 7+Double(i)
-                f.move(.right,at:t); f.advance(t+0.5)
-                check(abs(f.crop.minX-(1920-f.crop.width)*Double(i)/6)<1e-6,"six fine steps")
+                f.move(.right,at:t); f.advance(t+0.99)
+                check(abs(f.crop.minX-(1920-f.crop.width)*Double(i)/3)<1e-6,"three pan steps")
             }
             f.setAuto(true)
             let sc = Director.Scene(id:2,box:CGRect(x:40,y:30,width:1200,height:720),popup:CGRect(x:10,y:30,width:300,height:200))
@@ -66,19 +63,19 @@ final class Verification {
             check(f.crop != f.target,"automatic zoom is still gliding after a second")
             f.advance(82)
             check(f.crop.contains(sc.box) && f.zoomFactor>1.1 && f.lastCue == "Idle","idle fits only the active window")
-            let shape = CGSize(width:3840,height:2160)
-            let retina = CGSize(width:1920,height:1080)
-            let hd = Resolution.hd.crop(.wide,source:retina,pixels:shape)
-            check(hd.size == CGSize(width:960,height:540) && pixelCrop(hd,source:retina,pixels:shape).size == CGSize(width:1920,height:1080),"HD crop uses backing pixels")
-            check(Resolution.uhd.crop(.wide,source:retina,pixels:shape).size == retina,"UHD expands to four times the HD area")
-            check(Resolution.hd.crop(.wide,source:retina,pixels:retina,startup:true).size == CGSize(width:960,height:540),"matching raster starts centered at half size")
+            var fresh = Framing(CGSize(width:1920,height:1080))
+            fresh.sourceScale = 2
+            fresh.startAtHD()
+            check(fresh.crop == CGRect(x:480,y:270,width:960,height:540),"starts centered on 1920 source pixels")
+            check(fresh.stages == [480,720,960,1320,1920],"stages count source pixels, not points")
             check(Dashboard.columnCount(960)==2 && Dashboard.columnCount(400)==1,"two-column menu uses the space available")
             let r = Framing(CGSize(width:2500,height:1500))
             let base = CGRect(x:200,y:200,width:950,height:950*9/16)
             let resized = r.cornerCrop(from:base,delta:CGPoint(x:80,y:-11))
             check(abs(resized.midX-base.midX)<1e-9 && abs(resized.midY-base.midY)<1e-9 && resized.width>base.width,"resize works without an exact diagonal and keeps the centre")
-            check(ClipWriter.sizeLabel(bytes:99_999_999)=="<0.1 GB" && ClipWriter.sizeLabel(bytes:100_000_000)=="0.1 GB","visible file size uses decimal tenths")
-            check(abs(Framing.automaticZoomDuration/Framing.duration-5)<0.01,"AI zoom takes five times longer")
+            check(ClipWriter.sizeLabel(bytes:99_999_999)=="0.0 GB" && ClipWriter.sizeLabel(bytes:100_000_000)=="0.1 GB" && ClipWriter.sizeLabel(bytes:1_250_000_000)=="1.2 GB" &&
+                  App.recordingTime(59)=="59 s" && App.recordingTime(61)=="1 min" && App.recordingTime(185)=="3 min","visible file size in tenths of a GB, time in seconds, then minutes")
+            check(Framing.automaticZoomDuration == 1.8 && Framing.automaticZoomDuration > 1.5*Framing.duration,"AI zoom takes 1.8 s, much longer than a step")
             for format in Format.allCases {
                 let a = Resolution.hd.dimensions(format), b = Resolution.uhd.dimensions(format)
                 check(b.width==2*a.width && b.height==2*a.height,"UHD doubles both raster axes")
@@ -146,12 +143,12 @@ final class Verification {
             let pixelSource = CGSize(width:3840,height:2160)
             func snap(_ w:CGFloat) -> CGFloat { p.snappedCorner(CGRect(x:0,y:0,width:w,height:w*9/16),
                 base:CGRect(x:0,y:0,width:1900,height:1900*9/16),pixels:pixelSource).width }
-            check(snap(1895)==1872 && snap(1896)==1920 && snap(1911)==1920 && snap(1943)==1920 && snap(1945)==1968,"manual width rounds to the nearest multiple of 48")
+            check(snap(1700)==1680 && snap(1823)==1824 && snap(1824)==1920 && snap(1911)==1920 && snap(2016)==1920 && snap(2017)==2016,"manual width settles on HD when near it, else on a multiple of 48")
             var aCrop = Framing(pixelSource)
             aCrop.setCrop(CGRect(x:600,y:300,width:1600,height:900))
-            let center = CGPoint(x:aCrop.crop.midX,y:aCrop.crop.midY), oldZoom = aCrop.zoomFactor
+            let center = CGPoint(x:pixelSource.width/2,y:pixelSource.height/2), oldZoom = aCrop.zoomFactor
             aCrop.change(.cinema)
-            check(abs(aCrop.zoomFactor-oldZoom)<1e-8 && aCrop.crop.midX==center.x && aCrop.crop.midY==center.y,"shape preserves center and relative zoom")
+            check(abs(aCrop.zoomFactor-oldZoom)<1e-8 && abs(aCrop.crop.midX-center.x)<1e-6 && abs(aCrop.crop.midY-center.y)<1e-6,"a new shape lands in the middle of the screen and keeps the zoom")
             let priorRaster = a.resolution
             let priorCrop = a.framing.crop
             let select = NSMenuItem(); select.tag = 119; select.representedObject = Resolution.uhd.rawValue
@@ -165,7 +162,7 @@ final class Verification {
                 for format in Format.allCases {
                     for mode in PreviewSize.allCases {
                         let box = mode.frame(in:visible,ratio:format.ratio)
-                        check(box.width == (mode == .small ? 240 : 480),"fixed HD preview width")
+                        check(box.width == (mode == .small ? 240 : 480)*(format.upright ? 2.0/3 : 1) && box.height <= visible.height,"fixed HD preview width")
                         check(abs(box.width/box.height-format.ratio) < 1e-8,"preview ratio")
                         check(box.maxX == visible.maxX-16 && box.minY == visible.minY+16,"preview inset")
                     }
@@ -237,8 +234,9 @@ final class Verification {
             let q = sourcePoint(.init(x:-1234,y:500),screen:CGRect(x:-1440,y:100,width:1440,height:900))
             check(q == CGPoint(x:206,y:500),"offset display coordinates")
         }
-        for format in Format.allCases {
-            group("\(format.title) • presets, smart zoom, holds and edge cuts") { self.presets(format) }
+        group("9:20 • portrait shape: stages, movement, bounds and the way back") { self.portrait() }
+        for format in [Format.wide,.cinema] {
+            group("\(format.title) • zoom stages, smart zoom, holds and edge cuts") { self.presets(format) }
             group("\(format.title) • easing, limits, retargeting, availability") { self.motion(format) }
             for s in [CGSize(width:1440,height:900),CGSize(width:1920,height:1080),CGSize(width:3840,height:2160)] {
                 group("\(format.title) • \(Int(s.width)) pt • intent, typing, manual hold, bounds") {
@@ -361,31 +359,31 @@ final class Verification {
     }
     private func presets(_ format:Format) {
         let size = CGSize(width:1440,height:900), wide = fit(size,format.ratio)
-        let mid = sqrt(3.0), d = Framing.duration
+        let near3 = 3.0, close = 1.5, mid = 1.2, d = Framing.duration
         func near(_ x:CGFloat,_ y:CGFloat) -> Bool { abs(x-y)<1e-8 }
         var f = Framing(size,format)
-        check(Framing.presets == [1,mid,3],"only three discrete stops")
-        for (start,up,down) in [(1.0,mid,0.0),(1.15,mid,1.0),(mid-0.00001,mid,1.0),(mid,3.0,1.0),
-                                (mid+0.00001,3.0,mid),(2.45,3.0,mid),(3.0,0.0,mid)] {
+        check(f.stages == [960,1200,1440],"stages of a source narrower than HD")
+        for (start,up,down) in [(1.0,mid,0.0),(1.15,mid,1.0),(mid-0.00001,mid,1.0),(mid,close,1.0),
+                                (mid+0.00001,close,mid),(1.35,close,mid),(close,0.0,mid),(near3,0.0,close)] {
             for (step,expected) in [(Step.plus,up),(.minus,down)] {
                 f.reset()
                 f.move(zoom:start,at:0)
                 f.advance(1)
                 let original = f.crop
                 let accepted = f.move(step,at:2)
-                f.advance(3)
-                check(expected == 0 ? !accepted && f.crop == original : accepted && near(f.zoomFactor,expected),"nearest strictly farther preset")
+                f.advance(3.5)
+                check(expected == 0 ? !accepted && f.crop == original : accepted && near(f.zoomFactor,expected),"nearest strictly farther stage")
             }
         }
         for step in [Step.plus,.minus] {
             f.reset()
             if step == .minus { f.move(zoom:3,at:0); f.advance(1) }
-            let old = f.zoomFactor, end:Double = step == .plus ? 3 : 1, n = f.decisions
+            let old = f.zoomFactor, end:Double = step == .plus ? close : 1, n = f.decisions
             check(f.move(step,at:2,held:true) && f.decisions == n+1 && near(wide.width/f.target.width,end),"hold chooses a single endpoint")
             for i in 0...48 {
                 let u = Double(i)/48
                 f.advance(2+u*Framing.duration(step))
-                let progress = (1-cos(.pi*u))/2
+                let progress = Framing.ease(u)
                 check(near(f.zoomFactor,old*pow(end/old,progress)) && f.decisions == n+1,"one continuous held zoom")
             }
             check(!f.canMove(step) && f.crop == f.target && near(f.zoomFactor,end),"held zoom ends at limit")
@@ -395,40 +393,41 @@ final class Verification {
             f.move(.plus,at:1)
             f.advance(1+d*0.48)
             let before = f.crop
-            check(f.move(step,at:1+d*0.48,held:true),"cut while zooming")
-            let a = f.crop
+            check(f.move(step,at:1+d*0.48,held:true),"to the edge while zooming")
+            check(f.crop == before,"it starts from where the frame is")
+            let a = f.target
             let expected = step == .left ? a.minX : step == .right ? size.width-a.maxX :
                            step == .up ? a.minY : size.height-a.maxY
-            check(near(expected,0) && a.size == before.size && a == f.target,"exact edge and zoom on interrupted cut")
+            check(near(expected,0) && a.size == before.size,"exact edge and zoom on interrupted cut")
             check(step.pan.x == 0 ? a.midX == before.midX : a.midY == before.midY,"perpendicular center")
             f.advance(4)
             check(a == f.crop && !f.move(step,at:5,held:true),"no stale glide after cut")
         }
         for step in [Step.plus,.minus,.up] {
             f.reset()
+            f.sourceScale = 2
             f.usePixels(true)
             let src = CGSize(width:2880,height:1800), dst = CGSize(width:1920,height:1080)
             f.align(sourcePixels:src,destination:dst)
-            check(f.oneToOne && f.zoomFactor>1 && f.zoomFactor<mid,"unsnapped pixel scale")
+            check(f.oneToOne && near(f.zoomFactor,close),"1:1 at HD width")
             let before = f.crop
             f.move(step,at:1,held:step == .up)
-            f.advance(2)
+            f.advance(2.5)
             f.align(sourcePixels:src,destination:dst)
             if step == .up {
                 check(f.oneToOne && f.crop.size == before.size && f.crop.minY == 0,"held native pan keeps exact 1:1")
             } else {
-                check(!f.oneToOne && near(f.zoomFactor,step == .plus ? mid : 1),"native zoom exits to directional preset")
+                check(!f.oneToOne && near(f.zoomFactor,step == .plus ? 2 : mid),"native zoom exits to the next stage")
             }
         }
-        f.reset()
-        f.setAuto(true)
+        f = Framing(size,format)
         for i in 0...2 { f.caret(Caret(box:CGRect(x:670+i,y:570,width:1,height:19),index:i,pid:3),at:Double(i)/10) }
         f.advance(2)
-        check(f.lastCue == "Typing" && !Framing.presets.contains(where:{near(f.zoomFactor,$0)}),"auto zoom remains continuous")
-        let auto = f.zoomFactor
+        check(f.lastCue == "Typing" && !f.stages.contains(where:{near(f.crop.width,$0)}),"auto zoom remains continuous")
+        check(f.zoomFactor > close,"typing goes closer than the stages")
         f.move(.minus,at:3)
-        f.advance(4)
-        check(near(f.zoomFactor,auto > mid ? mid : 1),"tap after automatic zoom")
+        f.advance(4.5)
+        check(near(f.zoomFactor,close),"tap after automatic zoom")
     }
 
     // Synthetic events go directly to the test controls. Nothing is posted to
@@ -449,7 +448,7 @@ final class Verification {
                                       windowNumber:app.preview.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
         }
         func settle() {
-            app.framing.advance(CACurrentMediaTime()+1)
+            app.framing.advance(CACurrentMediaTime()+2)
             app.draw(CACurrentMediaTime())
         }
         check(app.pads.count == 6,"six real pads")
@@ -470,18 +469,20 @@ final class Verification {
                 check(!b.isTrackingPress && app.framing.decisions == count+1,"exactly one release action")
                 let held = duration >= 0.450
                 if held && !step.isZoom {
-                    let r = app.framing.crop
+                    let r = app.framing.target
                     let gap = step == .left ? r.minX : step == .right ? app.framing.size.width-r.maxX :
                               step == .up ? r.minY : app.framing.size.height-r.maxY
-                    check(abs(gap)<1e-7 && !b.isEnabled && r == app.framing.target && r.size == old.size,"held arrow cuts at release")
+                    check(abs(gap)<1e-7 && !b.isEnabled && app.framing.crop == old && r.size == old.size,"a held arrow glides to the edge after release")
                     check(step.pan.x == 0 ? r.midX == old.midX : r.midY == old.midY,"edge perpendicular center unchanged")
                 } else {
                     check(app.framing.crop == old && app.framing.target != old,"tap or held zoom starts eased")
                 }
                 settle()
                 if step.isZoom {
-                    let target = held ? (step == .plus ? 3.0 : 1.0) : sqrt(3.0)
-                    check(abs(app.framing.zoomFactor-target)<1e-7,"tap vs hold zoom threshold")
+                    let s = app.framing.stages
+                    let target = step == .plus ? (held ? s[0] : s[s.count-2]) :
+                        (held ? s[s.count-1] : s.first { $0 > old.width+1e-7 } ?? 0)
+                    check(abs(app.framing.crop.width-target)<1e-7,"tap vs hold zoom threshold")
                 } else if !held {
                     check(abs(app.framing.crop.midX-old.midX-step.pan.x*(app.framing.size.width-old.width)/3)<1e-7 &&
                           abs(app.framing.crop.midY-old.midY-step.pan.y*(app.framing.size.height-old.height)/3)<1e-7,"third of travel")
@@ -506,13 +507,55 @@ final class Verification {
             }
         }
         prepare()
-        for (step,z) in [(Action.plus,sqrt(3.0)),(.plus,3),(.minus,sqrt(3.0)),(.minus,1)] {
+        let s = app.framing.stages
+        let taps: [(Action,CGFloat)] = s.dropLast().reversed().map { (Action.plus,$0) }+s.dropFirst().map { (Action.minus,$0) }
+        for (step,width) in taps {
             app.keys.callback?(step)
             settle()
-            check(abs(app.framing.zoomFactor-z)<1e-7,"keyboard tap preset")
+            check(abs(app.framing.crop.width-width)<1e-7,"keyboard tap stage")
         }
     }
 
+    private func portrait() {
+        check(Format.allCases.map(\.title) == ["16:9","20:9","9:20","9:16"] && Format.allCases.allSatisfy { Format(rawValue:$0.rawValue) == $0 } && Format.portrait.rawValue != Format.matchDisplayTag,"four shapes, each found again by its number")
+        check(Resolution.hd.dimensions(.portrait) == (864,1920) && Resolution.uhd.dimensions(.portrait) == (1728,3840) && Resolution.hd.dimensions(.tall) == (1080,1920) && Resolution.uhd.dimensions(.tall) == (2160,3840),"the cinema and the 16:9 picture on their side")
+        for shape in [Format.portrait,.tall] {
+        for size in [CGSize(width:1440,height:900),CGSize(width:1920,height:1080),CGSize(width:3840,height:2160)] {
+            var f = Framing(size)
+            f.change(shape)
+            let first = f.crop, start = min(1080,(size.height/120).rounded(.down)*120)
+            func inside(_ r:CGRect) -> Bool {
+                r.minX >= -1e-7 && r.minY >= -1e-7 && r.maxX <= size.width+1e-7 && r.maxY <= size.height+1e-7 && abs(r.width/r.height-shape.ratio) < 1e-9
+            }
+            check(abs(first.midX-size.width/2) < 1e-6 && abs(first.midY-size.height/2) < 1e-6,"in the middle of the screen")
+            check(inside(first) && abs(first.height-start) < 1e-7,"1080 high at the start, or the largest multiple of 120")
+            let heights = f.stages.map { $0/shape.ratio }
+            func even(_ h:CGFloat) -> Bool { let n: CGFloat = h/120; return abs(n-n.rounded()) < 1e-7 }
+            var ordered = abs(heights[heights.count-1]-size.height) < 1e-7
+            for k in 1..<heights.count { ordered = ordered && heights[k-1] < heights[k] && even(heights[k-1]) }
+            check(ordered && abs(heights[2]-start) < 1e-7,"the stages are multiples of 120 high, and the whole screen: \(heights)")
+            for d in stride(from:CGFloat(-300),through:260,by:13) {
+                let r = f.snappedCorner(f.cornerCrop(from:first,delta:CGPoint(x:0,y:d)),base:first,pixels:size)
+                check(inside(r) && (even(r.height) || abs(r.height-size.height) < 1e-7),"the corner handle lands on multiples of 120")
+            }
+            check(f.canMove(.left) && f.canMove(.right) && f.canMove(.plus) && f.canMove(.minus) == (start < size.height),"it moves sideways and closer")
+            var t = 1.0
+            for step in [Step.left,.left,.left,.plus,.up,.right,.right,.right,.plus,.down,.minus,.minus] {
+                _ = f.move(step,at:t)
+                for k in 1...10 { f.advance(t+Double(k)/10); check(inside(f.crop),"always whole and on the screen") }
+                t += 1
+            }
+            let wide = f.cornerCrop(from:f.crop,delta:CGPoint(x:-20,y:-44))
+            check(inside(wide),"the corner handle keeps the shape")
+            f.change(.wide)
+            check(abs(f.crop.width/f.crop.height-16.0/9) < 1e-9 && f.crop.maxX <= size.width+1e-7 && f.crop.maxY <= size.height+1e-7,"and back to 16:9")
+            f.change(.portrait); let high = f.crop.height; f.change(.tall)
+            check(abs(f.crop.height-high) < 1e-7,"from one upright shape to the other the height stays")
+        }
+        }
+        let slide = CGRect(x:0,y:0,width:864,height:1920), logo = Renderer.logoBox(in:slide)
+        check(slide.contains(logo) && logo.width == Renderer.logoBox(in:CGRect(x:0,y:0,width:1920,height:864)).width,"the watermark is as large as in the other shapes")
+    }
     private func motion(_ format: Format) {
         let size = CGSize(width:1440,height:900)
         let wide = fit(size,format.ratio), d = Framing.duration
@@ -527,8 +570,8 @@ final class Verification {
         check(f.move(.plus,at:1),"start zoom")
         for fraction in [0.0001,0.1,0.25,0.5,0.75,0.9,0.9999,1] {
             f.advance(1+fraction*d)
-            let expected = pow(sqrt(3.0),(1-cos(.pi*fraction))/2)
-            check(close(f.zoomFactor,expected) && close(f.crop.midX,wide.midX) && close(f.crop.midY,wide.midY),"cosine log zoom and center")
+            let expected = pow(1.2,Framing.ease(fraction))
+            check(close(f.zoomFactor,expected) && close(f.crop.midX,wide.midX) && close(f.crop.midY,wide.midY),"smooth S log zoom and center")
         }
         check(f.crop == f.target,"zoom terminal exactly equals target")
         for (step,opposite) in [(Step.left,Step.right),(.right,.left),(.up,.down),(.down,.up)] {
@@ -546,9 +589,9 @@ final class Verification {
                 check(lastDistance>0 && lastDistance <= requested+1e-7,"no overshoot")
                 for frac in [0.1,0.25,0.5,0.75,0.9,1] {
                     f.advance(time+frac*d)
-                    let p = (1-cos(.pi*frac))/2
+                    let p = Framing.ease(frac)
                     check(inside(f.crop) && close(f.crop.minX,old.minX+(end.minX-old.minX)*p) &&
-                          close(f.crop.minY,old.minY+(end.minY-old.minY)*p),"pan cosine")
+                          close(f.crop.minY,old.minY+(end.minY-old.minY)*p),"pan as through a thick liquid")
                 }
                 check(f.crop == end,"pan terminal")
                 count += 1
@@ -572,7 +615,7 @@ final class Verification {
                 let end = wide.width/f.target.width
                 let d = Framing.duration(step)
                 f.advance(time+d/2)
-                check(close(f.zoomFactor,sqrt(old*end)) && inside(f.crop),"geometric midpoint")
+                check(close(f.zoomFactor,old*pow(end/old,Framing.ease(0.5))) && inside(f.crop),"even on a logarithmic scale")
                 f.advance(time+d)
                 check(f.crop == f.target && inside(f.crop) && close(f.zoomFactor,end),"zoom ends without drift")
                 time += 1
@@ -580,7 +623,7 @@ final class Verification {
             }
             let end = f.crop, n = f.decisions
             for _ in 0..<8 { _ = f.move(step,at:time) }
-            check(count == 2 && close(f.zoomFactor,step == .plus ? 3 : 1) && f.crop == end && n == f.decisions,"exact zoom bound, repeats ignored")
+            check(count == 2 && close(f.zoomFactor,step == .plus ? 1.5 : 1) && f.crop == end && n == f.decisions,"exact zoom bound, repeats ignored")
             check(!f.canMove(step) && f.canMove(step == .plus ? .minus : .plus),"zoom availability")
         }
         // Sub-point remainders used to be swallowed by a one-point threshold.
@@ -640,8 +683,8 @@ final class Verification {
         f.align(sourcePixels:backing,destination:small)
         check(f.oneToOne && f.crop.width == width && f.crop.minX*2 == (f.crop.minX*2).rounded(),"1:1 snapped pan")
         f.move(.minus,at:3)
-        f.advance(4)
-        check(!f.oneToOne && close(f.zoomFactor,3),"leave native mode toward Fit")
+        f.advance(4.5)
+        check(!f.oneToOne && close(f.zoomFactor,1.5),"leave native mode toward Fit")
         f.reset()
         f.setAuto(true)
         for i in 0...2 {
@@ -649,7 +692,7 @@ final class Verification {
         }
         let automatic = f.target
         f.advance(0.2+Framing.automaticZoomDuration/2)
-        check(f.lastCue == "Typing" && close(f.crop.width,sqrt(wide.width*automatic.width)),"automatic mid-zoom")
+        check(f.lastCue == "Typing" && close(f.crop.width,wide.width*pow(automatic.width/wide.width,Framing.ease(0.5))),"automatic mid-zoom")
         f.advance(0.2+Framing.automaticZoomDuration)
         check(f.crop == automatic && inside(f.crop),"automatic exact end")
     }
@@ -724,7 +767,7 @@ final class Verification {
         loop(30,spot)
         check(f.crop.contains(spot),"pointer fallback")
         f.move(x:10,y:10,zoom:20,at:33)
-        for i in 0...32 {
+        for i in 0...60 {
             f.advance(33+ts(i))
             check(f.crop.minX >= -0.001 && f.crop.minY >= -0.001 && f.crop.maxX<=w+0.001 && f.crop.maxY<=h+0.001 &&
                   abs(f.crop.width/f.crop.height-format.ratio)<0.0001 && f.zoomFactor<=3.0001,"clamped glide")
@@ -779,7 +822,7 @@ final class Verification {
         let original = Array(UnsafeBufferPointer(start:ptr.assumingMemoryBound(to:UInt8.self),count:stride*1800))
         CVPixelBufferUnlockBaseAddress(b,[])
         gpu.accept(Frame(buffer:b,time:0,pattern:false))
-        for format in Format.allCases {
+        for format in [Format.wide,.cinema] {
             for w in [1920,1280] {
                 let h = w*9/16, dest = CGSize(width:w,height:h)
                 var f = Framing(points,format)

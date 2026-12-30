@@ -4,6 +4,9 @@ import AppKit
 final class LecturePad: NSButton {
     static let holdTime: TimeInterval = 0.450
     private var downAt: TimeInterval?
+    /// Kept here, not given to the system, which would show a second tip of its own.
+    private var words: String?
+    override var toolTip: String? { get { words } set { words = newValue } }
     var isTrackingPress: Bool { downAt != nil }
     private(set) var longRelease = false
 
@@ -43,7 +46,8 @@ final class LecturePad: NSButton {
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
-        let tile = NSBezierPath(roundedRect:bounds.insetBy(dx:2.5,dy:2.5),xRadius:15,yRadius:15)
+        let inset = min(2.5,bounds.height*0.06), round = min(15,bounds.height*0.28)
+        let tile = NSBezierPath(roundedRect:bounds.insetBy(dx:inset,dy:inset),xRadius:round,yRadius:round)
         NSColor(white:0.07,alpha:isEnabled ? ((isHighlighted || isTrackingPress) ? 0.56 : 0.26) : 0.14).setFill()
         tile.fill()
         let accent = NSColor(white:0.96,alpha:isEnabled ? 0.95 : 0.35)

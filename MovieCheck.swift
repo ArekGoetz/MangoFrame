@@ -10,14 +10,12 @@ import AVFoundation
     df.locale = Locale(identifier:"en_US_POSIX")
     df.calendar = Calendar(identifier:.gregorian)
     df.timeZone = .current
-    df.dateFormat = "yyyy"
-    let year = df.string(from:date)
-    df.dateFormat = "MM-dd_HH-mm-ss"
-    let stem = df.string(from:date)
-    let name = stem + (rate == 30 ? "_00m01s":"_00m00s")
-    let dest = folder.appendingPathComponent("MangoFrame",isDirectory:true).appendingPathComponent(year,isDirectory:true)
+    let year = ClipWriter.folderName
+    let stem = ClipWriter.stem(for:date)
+    let name = stem + "_01"
+    let dest = folder.appendingPathComponent(ClipWriter.folderName,isDirectory:true)
     try FileManager.default.createDirectory(at:dest,withIntermediateDirectories:true)
-    let occupied = dest.appendingPathComponent(name+".mp4")
+    let occupied = dest.appendingPathComponent(name+ClipWriter.weekday(date)+".mp4")
     let marker = Data("do not overwrite".utf8)
     try marker.write(to:occupied)
     let format:Format = rate == 30 ? .wide:.cinema
@@ -56,7 +54,7 @@ import AVFoundation
         writer.finish { result in continuation.resume(returning:result) }
     }
     let finished = try saved.get()
-    guard finished.lastPathComponent == name+"_2.mp4",finished.deletingLastPathComponent().lastPathComponent == year,
+    guard finished.lastPathComponent == name+"_2"+ClipWriter.weekday(date)+".mp4",finished.deletingLastPathComponent().lastPathComponent == year,
           try Data(contentsOf:occupied) == marker else { throw Failure("Naming or collision protection failed") }
     let asset = AVURLAsset(url:finished)
     let duration = try await asset.load(.duration)
@@ -82,5 +80,5 @@ import AVFoundation
         n += 1
     }
     guard n == 18,reader.status == .completed else { throw Failure("Bad decoded count") }
-    print("PASS",rate,"fps H.264",dim,"18 decoded frames • active/blank/active • 7-second pause removed • timestamped, collision-safe filename • video only")
+    print("PASS",rate,"fps HEVC",dim,"18 decoded frames • active/blank/active • 7-second pause removed • timestamped, collision-safe filename • video only")
 }
